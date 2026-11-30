@@ -1,9 +1,10 @@
 # Command mode. C-a moves the client from root, where keys reach the pane, to
 # the cmd key table, where they run tmux commands. Most commands stay in
 # command mode, so a sequence of them needs one C-a. The mode ends one second
-# after C-a or the last such command, or at once on C-a or Escape. The status
-# bar and pane borders show the mode (see "Status bar" and "Pane borders"
-# below).
+# after C-a or the last such command, or at once on Escape. A second C-a sends
+# a literal C-a to the pane, so in a nested tmux C-a C-a reaches the inner
+# server's command mode. The status bar and pane borders show the mode (see
+# "Status bar" and "Pane borders" below).
 #
 # cmd is built from the prefix table by ~/.config/tmux/cmd-table.sh, after tpm
 # near the end of this file has added its keys. So each plain `bind` below
@@ -26,7 +27,7 @@
 # A timer that fires after the mode has already ended switches root to root,
 # which changes nothing.
 unbind C-b
-# The old prefix C-a, which sent a literal C-a. `a` in cmd does that now.
+# The old prefix C-a. C-a in cmd now sends the literal C-a.
 unbind C-a
 set -g prefix None
 set -g @cmd-arm "set -gF @cmd-seq '#{e|+:#{@cmd-seq},1}' ; run -b -d 1 -C \"if -F '##{==:##{@cmd-seq},#{@cmd-seq}}' { switch-client -T root; refresh-client }\""
@@ -397,9 +398,10 @@ if-shell '[ -f ~/.tmux/plugins/tpm/tpm ]' "run '~/.tmux/plugins/tpm/tpm'"
 run '~/.config/tmux/cmd-table.sh Tab Space 0 1 2 3 4 5 6 7 8 9 L N P X c h j k l n o p r s v x z'
 # These follow the script, which would overwrite them with a prefix binding of
 # the same key.
-bind -T cmd C-a    { switch-client -T root; refresh-client }
 bind -T cmd Escape { switch-client -T root; refresh-client }
-# A literal C-a for the program in the pane.
+# A literal C-a for the program in the pane, or for a nested tmux. Like any
+# one-shot key, it leaves the client in text mode.
+bind -T cmd C-a    { send-keys C-a; refresh-client }
 bind -T cmd a      { send-keys C-a; refresh-client }
 # A key cmd lacks would fall through to root and leave the borders stale. This
 # catches it: the client returns to text mode and the key is discarded.
