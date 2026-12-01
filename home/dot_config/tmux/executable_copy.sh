@@ -35,4 +35,10 @@ fi
 # where none of the tools above exist, still gets the copy. Writing the escape
 # sequence directly is not available here: tmux runs the pipe command with no
 # controlling terminal, so there is no /dev/tty to write it to.
-printf '%s' "$buf" | tmux load-buffer -w - 2>/dev/null
+#
+# -t names the client, because without it tmux picks the one used most
+# recently, and that can be unbox-watch.sh's control client, which has no
+# terminal to send the clipboard to.
+client=$(tmux list-clients -F '#{client_activity} #{client_control_mode} #{client_name}' 2>/dev/null |
+    sort -rn | awk '$2 == 0 { print $3; exit }')
+printf '%s' "$buf" | tmux load-buffer -w ${client:+-t "$client"} - 2>/dev/null

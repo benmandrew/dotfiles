@@ -261,6 +261,13 @@ bind-key -T copy-mode-vi v send-keys -X begin-selection
 bind-key -T copy-mode-vi y send-keys -X pipe-and-cancel '~/.config/tmux/copy.sh'
 bind-key -T copy-mode-vi Enter send-keys -X pipe-and-cancel '~/.config/tmux/copy.sh'
 
+# Claude Code takes the mouse and copies over OSC 52, which reaches a buffer
+# without any binding above. unbox-watch.sh converts those buffers. It needs a
+# session to attach to, so the hook starts it at server start, and the run
+# covers a re-source into a running server; it exits if one already runs.
+set-hook -g session-created 'run-shell -b "~/.config/tmux/unbox-watch.sh"'
+run-shell -b '~/.config/tmux/unbox-watch.sh'
+
 # Shift-Alt-Up selects the last command line and its output, and each repeat
 # steps back one command; y copies it. It finds prompts by fish's OSC 133;A
 # mark, so it needs the mark that fish/functions/fish_prompt.fish sends.

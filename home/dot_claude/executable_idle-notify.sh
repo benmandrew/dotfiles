@@ -100,7 +100,8 @@ if [ -n "$pid" ]; then
     if [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
         where="$(tmux display -p -t "$TMUX_PANE" '#{window_active} #{session_name}' 2>/dev/null || true)"
         if [ "${where%% *}" = 1 ]; then
-            flags="$(tmux list-clients -t "${where#* }" -F '#{client_flags}' 2>/dev/null || true)"
+            # A control client, such as unbox-watch.sh's, is always "focused".
+            flags="$(tmux list-clients -t "${where#* }" -F '#{?client_control_mode,,#{client_flags}}' 2>/dev/null || true)"
             case "$flags" in *focused*) in_view=1 ;; esac
         fi
     fi
