@@ -70,6 +70,7 @@ convert() {
 
         verticals = "│|┃|║"
         row = "^[ \t]*(" verticals ")"
+        tailbar = "(" verticals ")[ \t]*$"
 
         # Every character a horizontal rule can be drawn from. A rule line has
         # to be built from these alone, because `tree` draws its output with
@@ -90,10 +91,22 @@ convert() {
     # counted as content.
     { gsub(/\033\[[0-9;]*m/, "") }
 
-    $0 ~ row {
+    # A mouse selection usually starts part way along a line, so the first line
+    # of the input can be the tail of a row: `586 │ 20.1% │`. Only the first
+    # line, since a selection cannot start mid-line anywhere else, and a line of
+    # prose that happens to end in a bar is printed back as it was unless real
+    # table rows follow it.
+    $0 ~ row || (FNR == 1 && $0 ~ tailbar && !is_rule($0)) {
         raw[nraw++] = $0
         drawn[nrows] = $0
+        lead[nrows] = ($0 !~ row)
         fenced[nrows] = (nrows == 0) ? 1 : pending
+
+        # A selection of rows alone carries no rule, so no junction says this
+        # is a table. A row closed at both ends with two or more cells, none of
+        # them empty, says it instead. `tree` lines never end in a bar, and
+        # boxes side by side leave an empty cell for the gap between them.
+        if (tabular($0)) istable = 1
 
         # A rule that has a row on both sides, and is not the one under the
         # header, means this table fences every row. That is what says whether
@@ -116,7 +129,7 @@ convert() {
     { flush(); print }
     END { flush() }
 
-    function flush(   i, g, c, n, f, first, last, col, line) {
+    function flush(   i, g, c, n, f, col, line, skip) {
         # Box drawing that never resolves into a table — a diagram, a `tree`
         # listing, a rule with no rows under it — is handed back exactly as it
         # came in rather than half-converted.
@@ -127,18 +140,22 @@ convert() {
         }
 
         for (i = 0; i < nrows; i++) {
+            n = cells(drawn[i], f)
+            if (n > ncols) ncols = n
+        }
+
+        for (i = 0; i < nrows; i++) {
             # Without fences the only reading available is one row per line,
             # which is right except for a wrapped cell, where the wrap becomes
             # a row of its own.
             if (i == 0 || !fencedtable || fenced[i]) ngroups++
 
-            n = split(drawn[i], f, verticals)
-            first = (trim(f[1]) == "") ? 2 : 1
-            last = (trim(f[n]) == "") ? n - 1 : n
+            # A row cut off at the left has lost its leading columns, so its
+            # cells line up with the right-hand end of the table.
+            n = cells(drawn[i], f)
+            skip = lead[i] ? ncols - n : 0
 
-            col = 0
-            for (c = first; c <= last; c++) append(ngroups, ++col, trim(f[c]))
-            if (col > ncols) ncols = col
+            for (c = 1; c <= n; c++) append(ngroups, skip + c, f[c])
         }
 
         for (g = 1; g <= ngroups; g++) {
@@ -162,9 +179,29 @@ convert() {
         cell[g, c] = (cell[g, c] == "") ? text : cell[g, c] " " text
     }
 
+    # Splits a drawn row into out[1..n], trimmed, dropping the empty fields
+    # outside its first and last bar.
+    function cells(line, out,   f, n, first, last, c, k) {
+        n = split(line, f, verticals)
+        first = (trim(f[1]) == "") ? 2 : 1
+        last = (trim(f[n]) == "") ? n - 1 : n
+        k = 0
+        for (c = first; c <= last; c++) out[++k] = trim(f[c])
+        return k
+    }
+
+    function tabular(line,   f, n, c) {
+        if (line !~ row || line !~ tailbar) return 0
+        n = cells(line, f)
+        if (n < 2) return 0
+        for (c = 1; c <= n; c++) if (f[c] == "") return 0
+        return 1
+    }
+
     function reset() {
         split("", cell)
         split("", drawn)
+        split("", lead)
         split("", fenced)
         split("", raw)
         nrows = 0; nraw = 0; ngroups = 0; ncols = 0
