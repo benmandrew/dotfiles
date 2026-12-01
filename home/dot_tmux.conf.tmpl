@@ -391,6 +391,8 @@ set -g @plugin 'tmux-plugins/tpm'
 set -g @plugin 'tmux-plugins/tmux-resurrect'
 set -g @resurrect-capture-pane-contents 'on'
 set -g @resurrect-strategy-nvim 'session'
+# Pinned, since the session-closed hook below deletes the last link by path.
+set -g @resurrect-dir '~/.local/share/tmux/resurrect'
 if-shell '[ -f ~/.tmux/plugins/tpm/tpm ]' "run '~/.tmux/plugins/tpm/tpm'"
 
 # Command mode's key table, built here because tpm has now bound its keys into
@@ -418,8 +420,11 @@ bind -T cmd Any refresh-client
 # prepending a #() job to status-right, which cost about 50 ms on every status
 # tick to decide, nearly always, that the 15 minutes were not up. Saving instead
 # when a client detaches or a session closes catches the layout at the points it
-# is left behind; a session closing with none left keeps the previous save
-# rather than writing an empty one over it.
+# is left behind. A session closing with none left means the last window was
+# closed on purpose, so the hook deletes the last link and the next server
+# starts empty; saving instead would only record an empty layout. The hook runs
+# in the foreground, since the server exits once its queue is empty. kill-server
+# fires it too, but SIGTERM does not, so a shutdown or crash keeps the save.
 #
 # Restore runs once, as continuum's did, when the server has just started: the
 # marker stops a re-source repeating it, and the start-time test stops the first
@@ -431,7 +436,7 @@ bind -T cmd Any refresh-client
 # PATH, whose tmux drops resurrect's spinner and its "restore complete" banner.
 if -F '#{m:*/default,#{socket_path}}' {
     set-hook -g client-detached 'run-shell -b "[ -x ~/.tmux/plugins/tmux-resurrect/scripts/save.sh ] && ~/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet"'
-    set-hook -g session-closed 'if -F "#{server_sessions}" "run-shell -b \"[ -x ~/.tmux/plugins/tmux-resurrect/scripts/save.sh ] && ~/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet\""'
+    set-hook -g session-closed 'if -F "#{server_sessions}" "run-shell -b \"[ -x ~/.tmux/plugins/tmux-resurrect/scripts/save.sh ] && ~/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet\"" "run-shell \"rm -f ~/.local/share/tmux/resurrect/last\""'
     if -F '#{@resurrect-restored}' '' {
         set -g @resurrect-restored 1
         if-shell '[ -x ~/.tmux/plugins/tmux-resurrect/scripts/restore.sh ] && [ $(($(date +%s) - #{start_time})) -lt 10 ]' {

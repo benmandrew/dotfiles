@@ -354,13 +354,16 @@ functions --erase _source_cached_init
 # Ghostty is only a window around tmux, so a local shell in it attaches the
 # `main` session, and so does an SSH login, except one carrying scp or rsync.
 # Other terminals, such as VS Code's, open a plain shell. tmux overwrites
-# TERM_PROGRAM, so a pane's own shells do not nest.
+# TERM_PROGRAM, so a pane's own shells do not nest. tmux replaces the shell, so
+# closing the last window or detaching closes the Ghostty window or ends the
+# SSH login. Without tmux the shell stays, or it would exit at once.
 function _tmux_attach_main
+    command -q tmux; or return
     if test (uname) = Linux
         tmux has-session -t main 2>/dev/null
         or systemctl --user start tmux.service 2>/dev/null
     end
-    tmux new-session -A -s main
+    exec tmux new-session -A -s main
 end
 if not set -q TMUX; and not set -q SSH_TMUX_DISABLE
     if not set -q SSH_CONNECTION; and test "$TERM_PROGRAM" = ghostty
