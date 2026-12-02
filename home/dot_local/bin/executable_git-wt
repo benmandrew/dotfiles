@@ -1,9 +1,9 @@
 #!/bin/sh
 # List this repository's worktrees, as `git wt` (git finds any git-* on PATH).
 #
-#     wayfare        e215256c main             ● wayfare-77 (idle)
-#     wayfare-perf   db9307e9 feat/read-path
-#     query-spec     cebf336c feat/query-spec  ● query-spec (busy)
+#     wayfare        e215256c main             ● wayfare-77 (idle 2h) main:3
+#     wayfare-perf   db9307e9 feat/read-path   ● Profiling the read… (idle 8d) bg e0712bda
+#     query-spec     cebf336c feat/query-spec  ● query-spec (busy 40s) main:5
 #
 # `git worktree list` prints every path in full, so a repository with several
 # worktrees repeats the same long prefix on every line and pushes the part that
@@ -39,6 +39,14 @@
 # worktree locked that way is credited to the session with that pid, and the
 # start time must match the session's procStart, since a pid can be reused.
 #
+# Each label gives the session's status and how long it has held it, from
+# statusUpdatedAt, so a session left idle for days stands out. A waiting
+# session shows what it waits for. The label ends with where the session runs:
+# the tmux window ("main:3") holding the pane the file records, "bg <job>" for
+# a background session, which no pane holds and `claude attach <job>` opens,
+# the kind for the daemon's own sessions, or "no tmux" for a terminal session
+# outside tmux (another entrypoint, such as an editor, is named instead).
+#
 # --paths writes the same rows as "<absolute path>\t<row>" for the `gws` picker
 # in the shell config, which cannot reconstruct an absolute path from a shortened one. It
 # never prints the header, with or without --full: field 1 already says where
@@ -72,10 +80,13 @@ agent_colour=$(colour setaf 5)
 dim=$(colour setaf 8)
 reset=$(colour sgr0)
 
-# One "pid<tab>cwd<tab>name<tab>status<tab>procStart" line per live session. The pid is the file name,
-# which saves parsing it back out, and registrations outlive the process that
-# wrote them, so drop the ones whose process is gone.
+# One "pid cwd name status procStart kind jobId tmux entrypoint waitingFor
+# age" line per live session, tab-separated, where age is the seconds since the
+# status last changed. The pid is the file name, which saves parsing it back
+# out, and registrations outlive the process that wrote them, so drop the ones
+# whose process is gone.
 agents=""
+panes=""
 if command -v jq >/dev/null 2>&1; then
     # Gather the live files first, then read them in one jq. Forking jq per
     # file cost a process for every registered session on an interactive
@@ -100,12 +111,22 @@ if command -v jq >/dev/null 2>&1; then
     # file whole, where reading files line by line would split it.
     [ "$#" -eq 0 ] ||
         agents=$(awk 'FNR == 1 && NR > 1 { print "" } { printf "%s ", $0 } END { print "" }' "$@" |
-            jq -rR 'fromjson? | [.pid, .cwd, .name, .status, .procStart] | @tsv' 2>/dev/null)
+            jq -rR 'fromjson? | [.pid, .cwd, .name, .status, .procStart, .kind, .jobId,
+                .tmux, .entrypoint, .waitingFor,
+                (.statusUpdatedAt | if type == "number" then now - . / 1000 | floor else null end)
+            ] | @tsv' 2>/dev/null)
+    # The tmux field names the pane ("main:@8.%18") by ids, which mean nothing
+    # to a reader, so one call maps each pane id to the window it is in now.
+    # A pane moved since the session started is found where it went. Only a
+    # session with a tmux field has a % in its line, a name aside.
+    case $agents in
+        *%*) panes=$(tmux list-panes -a -F '#{pane_id} #{session_name}:#{window_index}' 2>/dev/null) ;;
+    esac
 fi
 
 list=$(git worktree list --porcelain) || exit $?
 
-printf '%s\n' "$list" | GIT_WT_AGENTS="$agents" awk \
+printf '%s\n' "$list" | GIT_WT_AGENTS="$agents" GIT_WT_PANES="$panes" awk \
     -v y="$path_colour" \
     -v r="$head_colour" \
     -v b="$name_colour" \
@@ -130,7 +151,36 @@ function under(dir, target) {
            (length(target) == length(dir) || substr(target, length(dir) + 1, 1) == "/")
 }
 
+# Seconds as one unit, rounded down: 40s, 5m, 2h, 8d.
+function age(s) {
+    s = int(s)
+    if (s < 0) s = 0
+    if (s < 60) return s "s"
+    if (s < 3600) return int(s / 60) "m"
+    if (s < 86400) return int(s / 3600) "h"
+    return int(s / 86400) "d"
+}
+
+# Where a session runs: the fields are kind, jobId, tmux and entrypoint.
+function where(kind, job, pane, entry,   id) {
+    if (kind != "" && kind != "interactive")
+        return kind (job != "" ? " " job : "")
+    if (pane != "") {
+        id = pane
+        sub(/^[^%]*/, "", id)
+        if (id in window) return window[id]
+        # Not on this tmux server: keep what the file says.
+        sub(/\.%.*$/, "", pane)
+        return pane
+    }
+    return entry == "" || entry == "cli" ? "no tmux" : entry
+}
+
 BEGIN {
+    count = split(ENVIRON["GIT_WT_PANES"], line, "\n")
+    for (i = 1; i <= count; i++)
+        if (split(line[i], field, " ") == 2) window[field[1]] = field[2]
+
     count = split(ENVIRON["GIT_WT_AGENTS"], line, "\n")
     for (i = 1; i <= count; i++) {
         if (line[i] == "") continue
@@ -138,13 +188,17 @@ BEGIN {
         # Background sessions are named after their task, which runs long.
         who = field[3]
         if (length(who) > 24) who = substr(who, 1, 23) "…"
+        state = field[4]
+        if (field[11] != "") state = state " " age(field[11])
+        if (field[4] == "waiting" && field[10] != "") state = state ": " field[10]
+        at = where(field[6], field[7], field[8], field[9])
         agentpid[++agentn] = field[1]
         agentcwd[agentn] = field[2]
         agentstart[agentn] = field[5]
-        agentlabel[agentn] = "● " who " (" field[4] ")"
+        agentlabel[agentn] = "● " who " (" state ") " at
         # The session status describes the parent, not the subagent; the lock
         # is held only while the subagent runs.
-        sublabel[agentn] = "● " who " (subagent)"
+        sublabel[agentn] = "● " who " (subagent) " at
     }
 }
 
