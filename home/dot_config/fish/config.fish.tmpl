@@ -276,13 +276,19 @@ function gws
     test -n "$target"; and cd (string split --fields 1 \t -- $target)
 end
 
-# A remote program that dies mid-screen leaves the terminal in its modes.
+# A remote program that dies mid-screen leaves the terminal in its modes. The
+# alternate screen is left only when tmux says the pane is in it: tmux moves the
+# cursor to the top on a stray `\e[?1049l`, and the prompt's `\e[J` then clears
+# the screen.
 function ssh --wraps ssh
     command ssh $argv
     set -l ret $status
     if isatty stdout
         stty sane
-        printf '\e[?1049l\e[?25h\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?2004l\e(B\e[m\017'
+        if set -q TMUX_PANE; and test "$(tmux display -p -t $TMUX_PANE '#{alternate_on}' 2>/dev/null)" = 1
+            printf '\e[?1049l'
+        end
+        printf '\e[?25h\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?2004l\e(B\e[m\017'
     end
     return $ret
 end
