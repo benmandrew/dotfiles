@@ -12,6 +12,18 @@ zathura, and picks MuPDF unless told otherwise; the expression turns that off.
 An entry added from an expression has no flake attribute for `nix profile
 upgrade` to follow, so an upgrade removes it and adds it again.
 
+The Linux build also stops zathura reading the monitor's PPI. zathura draws a
+page at zoom x PPI / 72 and reads the PPI again on every reload, but not when
+the window moves to another monitor; with a 143 PPI panel beside a 108 PPI
+display, a reload made the page jump 32% in size and lose its place
+(pwmt/zathura#1084). Without the PPI, zathura uses a fixed 100 on every
+monitor. The build edits the source with sed at the function's first line
+rather than applying a diff, and writes whether the edit applied to
+PPI_PATCH_MARKER. When upstream changes that line, the build still succeeds
+with zathura unpatched, and this step says so on every run until the
+expression is updated or the edit dropped; check #1084 first, since a fix
+there makes the edit unnecessary.
+
 macOS has no zathura in homebrew-core, so this uses the community tap. That tap
 builds from source and ships each document backend as its own formula, so a
 bare `brew install zathura` renders nothing at all; the backend plugin is not a
@@ -40,10 +52,31 @@ TAP = "homebrew-zathura/zathura"
 BACKEND = "zathura-pdf-poppler"
 PLUGIN = "libpdf-poppler.dylib"
 NIX_ENTRY = "zathura-with-plugins"
-NIX_EXPR = (
-    'let p = (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem};'
-    " in p.zathura.override { useMupdf = false; }"
-)
+PPI_PATCH_MARKER = Path("share/zathura/chezmoi-ppi-patch")
+NIX_EXPR = """\
+let
+  p = (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem};
+  z = p.zathuraPkgs.overrideScope (final: prev: {
+    useMupdf = false;
+    zathura_core = prev.zathura_core.overrideAttrs (old: {
+      postPatch = (old.postPatch or "") + ''
+        anchor='^void zathura_update_view_ppi(zathura_t\\* zathura) {$'
+        if grep -q "$anchor" zathura/zathura.c; then
+          sed -i "/$anchor/a return; /* pwmt/zathura#1084 */" zathura/zathura.c
+          grep -q 'pwmt/zathura#1084' zathura/zathura.c
+          ppiPatch=applied
+        else
+          ppiPatch=skipped
+        fi
+      '';
+      postInstall = (old.postInstall or "") + ''
+        mkdir -p $out/share/zathura
+        echo "$ppiPatch" >$out/share/zathura/chezmoi-ppi-patch
+      '';
+    });
+  });
+in z.zathuraWrapper
+"""
 
 
 def _tap_is_trusted(context: StepContext) -> bool:
@@ -118,17 +151,40 @@ def _in_nix_profile(context: StepContext) -> bool:
         return False
 
 
+def _ppi_patch(context: StepContext) -> str | None:
+    """What the build wrote to the marker, or None for a build that predates it."""
+    try:
+        return (context.home / ".nix-profile" / PPI_PATCH_MARKER).read_text().strip()
+    except OSError:
+        return None
+
+
 def _install_linux(context: StepContext) -> None:
     tools.require_command(context, "nix")
     present = _in_nix_profile(context)
-    if not tools.announce(context, "zathura", present):
-        return
-    if present:
-        context.run(["nix", "profile", "remove", NIX_ENTRY])
-    context.run(["nix", "profile", "install", "--impure", "--expr", NIX_EXPR])
-    zathura = context.home / ".nix-profile" / "bin" / "zathura"
-    tools.note_shadowed(context, "zathura", zathura)
-    tools.require_runs(context, zathura, "--version")
+    patch = _ppi_patch(context) if present else None
+    if present and patch is None:
+        # An entry built before the PPI edit counts as absent, so the edit
+        # reaches it without --upgrade.
+        context.log("zathura: the installed build predates the PPI patch; rebuilding")
+    if tools.announce(context, "zathura", present and patch is not None):
+        if present:
+            context.run(["nix", "profile", "remove", NIX_ENTRY])
+        context.run(["nix", "profile", "install", "--impure", "--expr", NIX_EXPR])
+        zathura = context.home / ".nix-profile" / "bin" / "zathura"
+        tools.note_shadowed(context, "zathura", zathura)
+        tools.require_runs(context, zathura, "--version")
+        patch = _ppi_patch(context)
+    if patch != "applied":
+        context.log(
+            f"zathura: the PPI patch did not apply ({patch or 'no marker'}), so a reload can"
+            " change the page size again"
+        )
+        context.log(
+            "  upstream changed zathura_update_view_ppi; check"
+            " https://github.com/pwmt/zathura/issues/1084, then update or drop the"
+            " edit in NIX_EXPR in scripts/installer/steps/zathura.py"
+        )
 
 
 def install_zathura(context: StepContext) -> None:

@@ -94,22 +94,38 @@ class ZathuraMacosTest(StepCase):
         self.assertNotIn("convert-into-app", self.said())
 
 
+# The expression spans lines, so the call log is compared as text.
+INSTALL = f"nix profile install --impure --expr {zathura.NIX_EXPR}\n"
+REMOVE = "nix profile remove zathura-with-plugins\n"
+
+
 class ZathuraLinuxTest(StepCase):
     def setUp(self) -> None:
         super().setUp()
         self.env["WAYLAND_DISPLAY"] = "wayland-0"
         self.zathura = self.home / ".nix-profile" / "bin" / "zathura"
+        self.marker = self.home / ".nix-profile" / zathura.PPI_PATCH_MARKER
         self.listing = self.home / "profile.json"
         self.listing.write_text('{"elements": {}}')
-        # `nix profile install` leaves a zathura in the profile and lists it.
+        # `nix profile install` leaves a zathura in the profile and lists it,
+        # with the PPI marker saying $FAKE_PPI_PATCH.
+        self.env["FAKE_PPI_PATCH"] = "applied"
         self.fake(
             "nix",
             f'#!/bin/sh\nif [ "$2" = list ]; then cat "{self.listing}"; exit 0; fi\n'
             'echo "nix $*" >>"$FAKE_CALLS"\n'
-            f'mkdir -p "{self.zathura.parent}"\n'
+            '[ "$2" = install ] || exit 0\n'
+            f'mkdir -p "{self.zathura.parent}" "{self.marker.parent}"\n'
             f"printf '#!/bin/sh\\n' >\"{self.zathura}\"\n"
-            f'chmod +x "{self.zathura}"\n',
+            f'chmod +x "{self.zathura}"\n'
+            f'echo "$FAKE_PPI_PATCH" >"{self.marker}"\n',
         )
+
+    def installed(self, patch: str) -> None:
+        """A profile that already holds zathura, built with the marker saying `patch`."""
+        self.listing.write_text('{"elements": {"zathura-with-plugins": {"active": true}}}')
+        self.marker.parent.mkdir(parents=True)
+        self.marker.write_text(patch + "\n")
 
     def linux(self, upgrade: bool = False) -> bool:
         return self.run_step(STEPS["install_zathura"], upgrade=upgrade)
@@ -126,23 +142,39 @@ class ZathuraLinuxTest(StepCase):
     def test_install(self) -> None:
         self.assertTrue(self.linux())
         self.assertEqual(self.said(), "[install] Installing zathura\n")
-        self.assertEqual(self.called(), [f"nix profile install --impure --expr {zathura.NIX_EXPR}"])
+        self.assertEqual(self.calls.read_text(), INSTALL)
 
     def test_present_and_upgrade(self) -> None:
-        self.listing.write_text('{"elements": {"zathura-with-plugins": {"active": true}}}')
+        self.installed("applied")
         self.assertTrue(self.linux())
         self.assertEqual(self.said(), "[install] zathura already installed; skipping\n")
         self.assertEqual(self.called(), [])
         self.assertTrue(self.linux(upgrade=True))
-        self.assertEqual(
-            self.called(),
-            [
-                "nix profile remove zathura-with-plugins",
-                f"nix profile install --impure --expr {zathura.NIX_EXPR}",
-            ],
-        )
+        self.assertEqual(self.calls.read_text(), REMOVE + INSTALL)
 
     def test_an_unreadable_listing_installs(self) -> None:
         self.listing.write_text("not json")
         self.assertTrue(self.linux())
         self.assertEqual(self.said(), "[install] Installing zathura\n")
+
+    def test_a_build_without_the_marker_is_rebuilt(self) -> None:
+        self.listing.write_text('{"elements": {"zathura-with-plugins": {"active": true}}}')
+        self.assertTrue(self.linux())
+        self.assertEqual(
+            self.said(),
+            "[install] zathura: the installed build predates the PPI patch; rebuilding\n"
+            "[install] Installing zathura\n",
+        )
+        self.assertEqual(self.calls.read_text(), REMOVE + INSTALL)
+
+    def test_a_patch_that_no_longer_applies_warns_without_failing(self) -> None:
+        self.env["FAKE_PPI_PATCH"] = "skipped"
+        self.assertTrue(self.linux())
+        self.assertIn("zathura: the PPI patch did not apply (skipped)", self.said())
+        self.assertIn("https://github.com/pwmt/zathura/issues/1084", self.said())
+        self.assertEqual(self.calls.read_text(), INSTALL)
+        # The warning repeats on a run that skips the install.
+        self.listing.write_text('{"elements": {"zathura-with-plugins": {"active": true}}}')
+        self.assertTrue(self.linux())
+        self.assertEqual(self.calls.read_text(), INSTALL)
+        self.assertEqual(self.said().count("did not apply"), 2)
