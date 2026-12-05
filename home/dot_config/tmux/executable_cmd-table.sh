@@ -14,12 +14,29 @@
 # A one-shot key ends with refresh-client, since tmux repaints only the status
 # line on a table change, and the pane borders show the mode.
 #
+# Each key, and each printable character, is also bound in pass, to send itself
+# to the pane: for a nested tmux in command mode, or for text typed after a
+# literal C-a. See the pass table in ~/.tmux.conf.
+#
 # The commands are joined with \; as list-keys joins them. Inside braces \; is a
 # literal argument, which breaks a binding such as N's swap-window and
 # select-window, and one parse error rejects the whole table.
 set -eu
 
 tmux list-keys -T prefix | awk -v sticky=" $* " '
+BEGIN {
+    # Every printable character, so text typed straight after a literal C-a
+    # reaches the pane. Single quotes take each character literally except the
+    # single quote itself.
+    for (n = 33; n < 127; n++) {
+        c = sprintf("%c", n)
+        q = (c == "\047") ? "\"" c "\"" : "\047" c "\047"
+        printf "bind-key -T pass %s send-keys -l %s\n", q, q
+    }
+    print "bind-key -T pass Space send-keys Space"
+    print "bind-key -T pass Enter send-keys Enter"
+    print "bind-key -T pass BSpace send-keys BSpace"
+}
 $1 == "bind-key" {
     repeat = ($2 == "-r")
     t = repeat ? 3 : 2
@@ -32,4 +49,5 @@ $1 == "bind-key" {
         printf "bind-key -T cmd %s switch-client -T cmd \\; run -C \"#{@cmd-arm}\" \\; %s\n", key, command
     else
         printf "bind-key -T cmd %s %s \\; refresh-client\n", key, command
+    printf "bind-key -T pass %s send-keys %s\n", key, key
 }' | tmux source-file -

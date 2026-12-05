@@ -3,7 +3,8 @@
 # command mode, so a sequence of them needs one C-a. The mode ends one second
 # after C-a or the last such command, or at once on Escape. A second C-a sends
 # a literal C-a to the pane, so in a nested tmux C-a C-a reaches the inner
-# server's command mode. The status bar and pane borders show the mode (see
+# server's command mode, and C-a C-a C-a the one inside that (see the pass
+# table below). The status bar and pane borders show the mode (see
 # "Status bar" and "Pane borders" below).
 #
 # cmd is built from the prefix table by ~/.config/tmux/cmd-table.sh, after tpm
@@ -408,13 +409,26 @@ run '~/.config/tmux/cmd-table.sh Tab Space 0 1 2 3 4 5 6 7 8 9 L N P X c h j k l
 # These follow the script, which would overwrite them with a prefix binding of
 # the same key.
 bind -T cmd Escape { switch-client -T root; refresh-client }
-# A literal C-a for the program in the pane, or for a nested tmux. Like any
-# one-shot key, it leaves the client in text mode.
-bind -T cmd C-a    { send-keys C-a; refresh-client }
+# A literal C-a for the program in the pane, or for a nested tmux. C-a also
+# moves the client to the pass table for the mode's one second, where each
+# further C-a goes to the pane and restarts the timer. So C-a typed n times
+# reaches the command mode of the tmux n levels down: each level that has
+# already sent its C-a forwards the rest. Without pass, the third C-a would put
+# the outer tmux back into command mode. pass looks like text mode, since the
+# mode colours test for cmd alone.
+bind -T cmd C-a    { send-keys C-a; switch-client -T pass; refresh-client; run -C '#{@cmd-arm}' }
+bind -T pass C-a   { send-keys C-a; switch-client -T pass; run -C '#{@cmd-arm}' }
 bind -T cmd a      { send-keys C-a; refresh-client }
 # A key cmd lacks would fall through to root and leave the borders stale. This
 # catches it: the client returns to text mode and the key is discarded.
 bind -T cmd Any refresh-client
+# pass sends each of cmd's keys on to the pane, where the nested tmux is in
+# command mode, and the client returns to root. cmd-table.sh binds the keys
+# copied from prefix and every printable character, so text typed straight
+# after a literal C-a is kept. tmux discards a key that misses pass, since it
+# hands a key to the pane only from the table the client was in, and Any
+# cannot send on the key that fired it.
+bind -T pass Escape send-keys Escape
 
 # Saving and restoring without tmux-continuum. Continuum saved on a timer by
 # prepending a #() job to status-right, which cost about 50 ms on every status
