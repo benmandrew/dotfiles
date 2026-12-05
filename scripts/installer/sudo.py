@@ -34,6 +34,15 @@ def sudo_command(env: dict[str, str]) -> list[str]:
     return ["sudo"]
 
 
+# What sudo says, across versions, to an account sudoers does not list.
+_NOT_A_SUDOER = ("is not in the sudoers file", "may not run sudo", "is not allowed to run sudo")
+
+
+def not_a_sudoer(stderr: str) -> bool:
+    """Whether sudo's stderr says the account may not use sudo at all."""
+    return any(phrase in stderr for phrase in _NOT_A_SUDOER)
+
+
 def tty_available() -> bool:
     """Whether there is a terminal to prompt on.
 
@@ -135,12 +144,17 @@ class SudoSession:
                 ["sudo", "-S", "-v"],
                 input=f"{password}\n".encode(),
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 env=self.env,
                 check=False,
             )
             if check.returncode == 0:
                 return password
+            # The right password for an account sudoers does not list fails
+            # the same way as a wrong one, so it would be asked for again
+            # and the run would end on "authentication failed".
+            if not_a_sudoer((check.stderr or b"").decode(errors="replace")):
+                raise Fatal(f"{getpass.getuser()} is not allowed to use sudo")
             if left:
                 self.console.log("Sorry, try again")
         raise Fatal("sudo authentication failed")

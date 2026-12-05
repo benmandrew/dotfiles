@@ -64,12 +64,14 @@ install_python3() {
     fi
     log "Installing python3, which the installer runs on"
     # stdout dropped, since apt narrates there and reports failure on stderr.
+    # The lock timeout waits out the unattended-upgrades run a fresh Ubuntu
+    # starts soon after first boot, as installer/apt.py does.
     if ((EUID == 0)); then
-        apt-get update >/dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get install -y python3 >/dev/null
+        apt-get -o DPkg::Lock::Timeout=300 update >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y python3 >/dev/null
     else
-        sudo apt-get update >/dev/null
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y python3 >/dev/null
+        sudo apt-get -o DPkg::Lock::Timeout=300 update >/dev/null
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y python3 >/dev/null
     fi
 }
 
@@ -79,7 +81,7 @@ ARCH="$(uname -m)"
 case "${OS}" in
     Darwin)
         if [[ "${ARCH}" != "arm64" ]]; then
-            err "macOS is only supported on arm64"
+            err "macOS on ${ARCH} is not supported; on macOS the installer supports arm64 only"
             exit 1
         fi
         install_xcode_clt
@@ -88,7 +90,7 @@ case "${OS}" in
         install_python3
         ;;
     *)
-        err "unsupported OS '${OS}'"
+        err "unsupported OS '${OS}' on ${ARCH}; the installer supports macOS on arm64, and Linux on x86_64 or aarch64"
         exit 1
         ;;
 esac
@@ -104,7 +106,8 @@ if [[ -z "${PYTHON}" ]]; then
     exit 1
 fi
 if ! "${PYTHON}" -c "import sys; sys.exit(sys.version_info < (3, ${PYTHON_MIN_MINOR}))"; then
-    err "${PYTHON} is older than Python 3.${PYTHON_MIN_MINOR}"
+    found="$("${PYTHON}" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true)"
+    err "${PYTHON} is Python ${found:-of unknown version}, older than Python 3.${PYTHON_MIN_MINOR}, which the installer needs"
     exit 1
 fi
 

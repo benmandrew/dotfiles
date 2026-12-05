@@ -13,7 +13,7 @@ from types import FrameType
 
 from .console import Console
 from .optional import OptionalTools
-from .plan import OptionalStep, Plan, Require, UnsupportedPlatform, plan_for
+from .plan import OptionalStep, Plan, Require, UnsupportedPlatform, missing_command, plan_for
 from .runner import Fatal, Runner, Settings
 from .sudo import SudoSession
 
@@ -64,10 +64,13 @@ def parse_args(argv: Sequence[str]) -> Settings:
     )
 
 
-def _require(env: dict[str, str], commands: Sequence[str]) -> None:
+def _require(
+    env: dict[str, str], plan: Plan, commands: Sequence[str], runner: Runner | None = None
+) -> None:
+    failed = runner.failed_names if runner else frozenset()
     for command in commands:
         if shutil.which(command, path=env.get("PATH")) is None:
-            raise Fatal(f"Missing required command: {command}")
+            raise Fatal(missing_command(plan, command, failed))
 
 
 def run(console: Console, settings: Settings, env: dict[str, str], plan: Plan) -> int:
@@ -84,12 +87,12 @@ def run(console: Console, settings: Settings, env: dict[str, str], plan: Plan) -
     optional = OptionalTools(console, env, settings.optional_mode, settings.reconfigure_optional)
     try:
         console.log("Checking prerequisites")
-        _require(env, plan.requires)
+        _require(env, plan, plan.requires)
         sudo.start_askpass()
         sudo.start_keepalive()
         for item in plan.items:
             if isinstance(item, Require):
-                _require(env, item.commands)
+                _require(env, plan, item.commands, runner)
             elif isinstance(item, OptionalStep):
                 if optional.enabled(item.key, item.description):
                     runner.run(item.step)
@@ -100,6 +103,9 @@ def run(console: Console, settings: Settings, env: dict[str, str], plan: Plan) -
     except Fatal as fatal:
         if str(fatal):
             console.err(str(fatal))
+        # The steps that failed before the run ended, which would otherwise
+        # go unreported.
+        runner.finish()
         return 1
     finally:
         # One place for everything a run has to undo, reached on every way

@@ -180,7 +180,7 @@ def _run_installer(context: StepContext, installer: Path, texdir: Path, mirror: 
     )
     bin_dir = _bin_dir(texdir)
     if bin_dir is None:
-        raise StepFailed
+        raise StepFailed(f"install-tl finished but left no bin directory under {texdir}")
     context.run([str(bin_dir / "tlmgr"), "option", "repository", REPOSITORY])
     (texdir / COMPLETE_MARKER).touch()
     return bin_dir
@@ -231,7 +231,7 @@ def install_latex(context: StepContext) -> None:
     if installed == year:
         bin_dir = _bin_dir(root / installed)
         if bin_dir is None:
-            raise StepFailed
+            raise StepFailed(f"TeX Live {installed} has no bin directory under {root / installed}")
         context.log(f"Upgrading TeX Live {installed} packages")
         tools.retry_once(context, [str(bin_dir / "tlmgr"), "update", "--self", "--all"])
     else:

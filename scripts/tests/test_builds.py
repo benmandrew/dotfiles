@@ -162,12 +162,12 @@ class BtopTest(BuildCase):
             "[install] Removing apt btop (predates GPU support, and shadows ~/.local/bin)\n"
             f"[install] Installing btop {self.version}\n",
         )
-        self.assertEqual(self.called()[0], "apt-get purge -y btop")
+        self.assertEqual(self.called()[0], "apt-get purge -o DPkg::Lock::Timeout=300 -y btop")
 
     def test_a_failed_clone(self) -> None:
         self.recording("git", failing="clone")
         self.assertFalse(self.run_step(STEPS["install_btop"]))
-        self.assertIn(f"ERROR: Failed to clone btop v{self.version}\n", self.said())
+        self.assertIn(f": Failed to clone btop v{self.version} (log: ", self.said())
 
     def test_macos_is_a_formula(self) -> None:
         self.installer("brew", creates="btop")
@@ -205,8 +205,10 @@ class TdfTest(BuildCase):
         self.assertTrue(self.install())
         self.assertEqual(self.said(), f"[install] Installing tdf {self.tag}\n")
         update, apt_install, cargo = self.called()
-        self.assertEqual(update, "apt-get update")
-        self.assertEqual(apt_install, "apt-get install -y clang libfontconfig-dev")
+        self.assertEqual(update, "apt-get update -o DPkg::Lock::Timeout=300")
+        self.assertEqual(
+            apt_install, "apt-get install -o DPkg::Lock::Timeout=300 -y clang libfontconfig-dev"
+        )
         self.assertTrue(cargo.startswith("cargo install --locked --root "))
         self.assertIn(f" --git {builds.TDF_URL} --tag {self.tag} tdf-viewer [", cargo)
         self.assertIn(

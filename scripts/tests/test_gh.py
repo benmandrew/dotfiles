@@ -47,7 +47,13 @@ class GhTest(StepCase):
             (self.sources / "github-cli.list").read_text(),
             f"deb [arch=arm64 signed-by={keyring}] https://cli.github.com/packages stable main\n",
         )
-        self.assertEqual(self.called(), ["apt-get update", "apt-get install -y gh"])
+        self.assertEqual(
+            self.called(),
+            [
+                "apt-get update -o DPkg::Lock::Timeout=300",
+                "apt-get install -o DPkg::Lock::Timeout=300 -y gh",
+            ],
+        )
 
     def test_gh_from_the_official_repository_is_skipped(self) -> None:
         self.fake("gh", "#!/bin/sh\n")
@@ -63,7 +69,7 @@ class GhTest(StepCase):
         self.policy(DISTRO)
         self.recording("apt-get")
         self.assertTrue(self.run_step(STEPS["install_gh"]))
-        self.assertEqual(self.called()[-1], "apt-get install -y gh")
+        self.assertEqual(self.called()[-1], "apt-get install -o DPkg::Lock::Timeout=300 -y gh")
 
     def test_no_keyring_no_repository(self) -> None:
         (self.web / "cli.github.com/packages/githubcli-archive-keyring.gpg").unlink()

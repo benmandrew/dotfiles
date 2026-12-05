@@ -5,7 +5,17 @@ import sys
 import unittest
 from pathlib import Path
 
-from installer.runner import Fatal, Runner, Settings, Step, StepContext, StepFailed
+from installer.runner import (
+    COMMAND_CHARS,
+    Fatal,
+    Runner,
+    Settings,
+    Step,
+    StepContext,
+    StepFailed,
+    describe_command,
+    describe_status,
+)
 
 from .support import ConsoleCase
 
@@ -82,14 +92,30 @@ class RunnerTest(ConsoleCase):
         def fail(_context: StepContext) -> None:
             raise StepFailed("went wrong")
 
+        def quiet(_context: StepContext) -> None:
+            raise StepFailed
+
         runner = self.runner()
         runner.run(Step("one", fail))
-        runner.run(Step("two", fail, args=("x",)))
+        runner.run(Step("two", quiet, args=("x",)))
         self.assertEqual(runner.finish(), 1)
         said = self.said()
-        self.assertIn("ERROR: went wrong", said)
-        summary = "ERROR: 2 steps failed:\n[install]   one\n[install]   two x\n"
+        summary = "ERROR: 2 steps failed:\n[install]   one: went wrong\n[install]   two x\n"
         self.assertTrue(said.endswith(summary))
+        self.assertEqual(runner.failures, {"one": "went wrong", "two x": ""})
+
+    def test_the_reason_follows_the_log(self) -> None:
+        def fail(context: StepContext) -> None:
+            context.call(python("for n in range(80): print('line', n)"))
+            raise StepFailed("went wrong")
+
+        runner = self.runner()
+        self.assertFalse(runner.run(Step("noisy", fail)))
+        said = self.said()
+        (log,) = self.logs()
+        # The last line, so the tail cannot scroll it away.
+        self.assertTrue(said.endswith(f"ERROR: Step failed: noisy: went wrong (log: {log})\n"))
+        self.assertEqual(said.count("went wrong"), 1)
 
     def test_finish_counts_one_step(self) -> None:
         def fail(_context: StepContext) -> None:
@@ -119,9 +145,80 @@ class RunnerTest(ConsoleCase):
 
         runner = self.runner()
         self.assertFalse(runner.run(Step("broken", broken)))
-        self.assertIn("KeyError: 'oops'", self.said())
+        (log,) = self.logs()
+        # The traceback goes to the log, and its last line to the console.
+        self.assertIn("Traceback", log.read_text())
+        self.assertIn(
+            "ERROR: Step failed: broken: KeyError: 'oops'; see the traceback in the log"
+            f" (log: {log})\n",
+            self.said(),
+        )
         self.assertTrue(runner.run(Step("fine", lambda _context: None)))
         self.assertEqual(runner.failed, ["broken"])
+
+    def test_permission_error_names_the_likely_owner(self) -> None:
+        def denied(_context: StepContext) -> None:
+            raise PermissionError(13, "Permission denied", "/home/me/.local/bin")
+
+        runner = self.runner(verbose=True)
+        self.assertFalse(runner.run(Step("denied", denied)))
+        self.assertIn(
+            "ERROR: Step failed: denied: PermissionError: [Errno 13] Permission denied:"
+            " '/home/me/.local/bin'; check who owns /home/me/.local/bin, since an earlier run"
+            " under sudo can leave ~/.local owned by root\n",
+            self.said(),
+        )
+
+    def test_a_failed_command_is_named(self) -> None:
+        def action(context: StepContext) -> None:
+            context.run([sys.executable, "-c", "import sys; sys.exit(4)"])
+
+        runner = self.runner()
+        self.assertFalse(runner.run(Step("exits", action)))
+        self.assertIn(
+            f"ERROR: Step failed: exits: `{sys.executable} -c 'import sys; sys.exit(4)'` exited 4",
+            self.said(),
+        )
+
+    def test_exit_statuses_in_words(self) -> None:
+        self.assertEqual(describe_status(1), "exited 1")
+        self.assertEqual(describe_status(127), "exited 127 (command not found)")
+        self.assertEqual(describe_status(126), "exited 126 (not executable)")
+        self.assertEqual(describe_status(-9), "killed by SIGKILL (out of memory?)")
+        self.assertEqual(describe_status(-15), "killed by SIGTERM")
+
+    def test_a_long_command_is_shortened(self) -> None:
+        shown = describe_command(["tool", *(["argument"] * 100)])
+        self.assertEqual(len(shown), COMMAND_CHARS)
+        self.assertTrue(shown.endswith("..."))
+
+    def test_a_killed_command_says_so(self) -> None:
+        def action(context: StepContext) -> None:
+            context.run(python("import os, signal; os.kill(os.getpid(), signal.SIGKILL)"))
+
+        self.assertFalse(self.runner().run(Step("killed", action)))
+        self.assertIn("killed by SIGKILL (out of memory?)", self.said())
+
+    def test_a_command_that_cannot_start(self) -> None:
+        plain = Path(self.scratch) / "plain"
+        plain.write_text("not a program\n")
+        missing = Path(self.scratch) / "missing"
+        seen: list[int] = []
+
+        def action(context: StepContext) -> None:
+            seen.append(context.call([str(plain)]))
+            seen.append(context.call(["no-such-command"]))
+            # A missing directory is not a missing command.
+            seen.append(context.call([sys.executable, "-V"], cwd=missing))
+            context.run([sys.executable, "-V"], cwd=missing)
+
+        self.assertFalse(self.runner().run(Step("unstartable", action)))
+        self.assertEqual(seen, [126, 127, 126])
+        said = self.said()
+        self.assertIn(f"{plain}: Permission denied\n", said)
+        self.assertIn("no-such-command: command not found\n", said)
+        self.assertIn(f"{missing}: No such file or directory\n", said)
+        self.assertIn(f": Cannot run `{sys.executable} -V`: no directory {missing} (log: ", said)
 
     def test_stdin_is_closed_to_a_held_step(self) -> None:
         def action(context: StepContext) -> None:

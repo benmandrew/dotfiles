@@ -53,7 +53,7 @@ class NeovimTest(StepCase):
         self.assertFalse(self.run_neovim())
         said = self.said()
         self.assertIn(f"[install] Neovim v0.9.5 < 0.12.0; installing {TAG}\n", said)
-        self.assertIn("ERROR: Checksum mismatch for nvim-linux-arm64.tar.gz", said)
+        self.assertIn(": Checksum mismatch for nvim-linux-arm64.tar.gz", said)
         self.assertIn("v0.9.5", self.nvim.read_text())
 
     def test_an_old_tree_is_replaced(self) -> None:

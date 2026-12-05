@@ -81,7 +81,10 @@ def load() -> dict[str, str]:
 
 
 def pin(name: str) -> str:
-    return load()[name]
+    try:
+        return load()[name]
+    except KeyError:
+        raise StepFailed(f"{name} is not set in scripts/pins.sh") from None
 
 
 def repository(name: str) -> str:

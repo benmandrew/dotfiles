@@ -58,6 +58,14 @@ class HomebrewTest(SystemCase):
         self.assertEqual(self.env["HOMEBREW_PREFIX"], str(prefix))
         self.assertEqual(self.env["PATH"], f"{prefix}/bin:{before}")
 
+    def test_an_installer_that_leaves_no_brew_fails_the_step(self) -> None:
+        brew = Path(self.scratch) / "homebrew" / "bin" / "brew"
+        self.patch("BREW", brew)
+        self.serve(system.HOMEBREW_URL, "#!/bin/bash\nexit 0\n")
+        with self.assertRaises(Fatal):
+            self.run_homebrew()
+        self.assertIn(f": The Homebrew installer exited 0 but left no {brew}\n", self.said())
+
     def test_a_failed_installer_fails_the_step(self) -> None:
         self.serve(system.HOMEBREW_URL, "#!/bin/bash\nexit 1\n")
         # The plan marks this step fatal, so its failure ends the run.
@@ -104,6 +112,12 @@ class LoginShellTest(SystemCase):
         self.assertEqual(self.said(), line * 2)
         self.assertEqual(self.called(), [])
 
+    def test_a_uid_without_an_account_is_skipped(self) -> None:
+        with mock.patch("pwd.getpwuid", side_effect=KeyError(1000)):
+            self.assertTrue(self.run_step(STEPS["install_login_shell"]))
+        self.assertIn("has no password database entry; skipping login shell\n", self.said())
+        self.assertEqual(self.called(), [])
+
     def test_an_unlisted_shell_is_added_to_etc_shells(self) -> None:
         self.shells.write_text("/bin/sh\n")
         self.assertTrue(self.run_step(STEPS["install_login_shell"]))
@@ -132,20 +146,20 @@ class LoginShellTest(SystemCase):
         self.fake("fish", "#!/bin/sh\nexit 1\n", self.etc / "usr-bin")
         self.assertFalse(self.run_step(STEPS["install_login_shell"]))
         self.assertIn(
-            f"ERROR: No working fish at {self.etc}/missing/fish or {self.fish}\n", self.said()
+            f": No working fish at {self.etc}/missing/fish or {self.fish} (log: ", self.said()
         )
 
     def test_a_chsh_that_changes_nothing_fails_the_step(self) -> None:
         self.recording("chsh")
         self.assertFalse(self.run_step(STEPS["install_login_shell"]))
-        self.assertIn("ERROR: chsh exited 0 but the login shell is still /bin/bash\n", self.said())
+        self.assertIn(": chsh exited 0 but the login shell is still /bin/bash (log: ", self.said())
 
     def test_an_unknown_shell(self) -> None:
         self.fake("getent", "#!/bin/sh\nexit 2\n")
         self.recording("chsh")
         self.assertFalse(self.run_step(STEPS["install_login_shell"]))
         self.assertIn(f"[install] Changing login shell from unknown to {self.fish}\n", self.said())
-        self.assertIn("ERROR: chsh exited 0 but the login shell is still unknown\n", self.said())
+        self.assertIn(": chsh exited 0 but the login shell is still unknown (log: ", self.said())
 
 
 class PerfTest(SystemCase):
@@ -162,7 +176,10 @@ class PerfTest(SystemCase):
         self.assertEqual(
             self.said(), f"[install] Installing perf (linux-tools-generic and {kernel_tools})\n"
         )
-        self.assertEqual(self.called(), [f"apt-get install -y linux-tools-generic {kernel_tools}"])
+        self.assertEqual(
+            self.called(),
+            [f"apt-get install -o DPkg::Lock::Timeout=300 -y linux-tools-generic {kernel_tools}"],
+        )
 
     def test_a_kernel_with_no_package_only_warns(self) -> None:
         self.recording("apt-get", failing="install")

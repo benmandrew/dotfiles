@@ -330,6 +330,68 @@ MACOS = Plan(
 )
 
 
+# Commands that take their name from neither the step that installs them
+# (install_<name>) nor a package a step is given, mapped to the name that does.
+# The rest are found from the plan itself, so a new step needs no entry here.
+_SOURCES = {
+    "cargo": "rust",
+    "rustc": "rust",
+    "rustup": "rust",
+    "npm": "node",
+    "npx": "node",
+    "rg": "ripgrep",
+    "nvim": "neovim",
+    "delta": "git_delta",
+    "difft": "difftastic",
+    "rga": "ripgrep_all",
+    "make": "build-essential",
+    "gcc": "build-essential",
+    "cc": "build-essential",
+}
+
+# System commands that no step installs, by the Ubuntu package that holds
+# them, for the prerequisites a fresh machine may lack.
+_PACKAGES = {
+    "ssh-keygen": "openssh-client",
+    "sudo": "sudo",
+    "glib-compile-schemas": "libglib2.0-bin",
+    "crontab": "cron",
+}
+
+
+def _installer(plan: Plan, name: str) -> tuple[Step, bool] | None:
+    """The step that installs `name`, and whether it does so as a package it was given."""
+    stem = name.replace("-", "_")
+    for item in plan.items:
+        step = item.step if isinstance(item, OptionalStep) else item
+        if not isinstance(step, Step):
+            continue
+        if step.name in (f"install_{stem}", f"install_{stem}_if_missing"):
+            return step, False
+        if name in step.args:
+            return step, True
+    return None
+
+
+def missing_command(plan: Plan, command: str, failed: frozenset[str] = frozenset()) -> str:
+    """Say a command is missing, and which step or package should have put it there.
+
+    `failed` names the steps that have failed so far, so the message can point
+    at the failure the missing command follows from.
+    """
+    name = _SOURCES.get(command, command)
+    found = _installer(plan, name)
+    if found is not None:
+        step, as_package = found
+        source = f"from the {name} package, " if as_package else ""
+        outcome = "; see its failure above" if step.name in failed else ""
+        return f"Missing required command: {command} ({source}installed by {step.name}{outcome})"
+    package = _PACKAGES.get(command)
+    if package is not None:
+        return f"Missing required command: {command} (install the {package} package)"
+    return f"Missing required command: {command}"
+
+
 def plan_for(system: str, machine: str) -> Plan:
     """The plan for `uname -s` and `uname -m`."""
     if system == "Linux":

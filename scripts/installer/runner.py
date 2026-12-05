@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import termios
@@ -26,8 +28,43 @@ LOG_LINES = 50
 SLOW_SECONDS = 2.0
 
 
+# The longest command a failure message quotes in full.
+COMMAND_CHARS = 200
+
+
 class StepFailed(Exception):
     """A step did not do its job. A message, if there is one, is printed."""
+
+
+def describe_command(argv: Sequence[object]) -> str:
+    """A command as a shell would take it, cut short if it runs long."""
+    text = shlex.join(map(str, argv))
+    if len(text) <= COMMAND_CHARS:
+        return text
+    return f"{text[: COMMAND_CHARS - 3].rstrip()}..."
+
+
+def describe_status(status: int) -> str:
+    """An exit status in words, as a shell would explain it."""
+    if status == 127:
+        return "exited 127 (command not found)"
+    if status == 126:
+        return "exited 126 (not executable)"
+    if status < 0:
+        try:
+            name = signal.Signals(-status).name
+        except ValueError:
+            name = f"signal {-status}"
+        # The kernel's out-of-memory killer sends SIGKILL, and so does
+        # earlyoom, which is what usually ends a large build.
+        hint = " (out of memory?)" if -status == signal.SIGKILL else ""
+        return f"killed by {name}{hint}"
+    return f"exited {status}"
+
+
+def command_failed(argv: Sequence[object], status: int) -> StepFailed:
+    """The failure of a command, naming it and saying how it ended."""
+    return StepFailed(f"`{describe_command(argv)}` {describe_status(status)}")
 
 
 class Fatal(Exception):
@@ -84,6 +121,7 @@ class StepContext:
         interactive: bool,
         host: Host | None = None,
         args: tuple[str, ...] = (),
+        failed: frozenset[str] = frozenset(),
     ) -> None:
         self.console = console
         self.settings = settings
@@ -94,6 +132,9 @@ class StepContext:
         # What the plan gave the step: a package list, for the two steps that
         # take one.
         self.args = args
+        # The names of the steps that have failed so far in the run, so a
+        # step can say which earlier failure it follows from.
+        self.failed = failed
         self._output = output
         self._interactive = interactive
         self._scratch: list[Path] = []
@@ -145,11 +186,8 @@ class StepContext:
                 env=self.env if env is None else env,
                 cwd=cwd,
             )
-        except FileNotFoundError:
-            # What a shell says and returns, so a missing tool reads the same
-            # in a step's log whichever language the step is in.
-            self.note(f"{argv[0]}: command not found")
-            return 127
+        except OSError as error:
+            return self._not_started(argv, error, cwd)
         try:
             return proc.wait()
         except BaseException:
@@ -165,11 +203,49 @@ class StepContext:
     ) -> None:
         """`call`, failing the step on a non-zero exit.
 
-        No message: the command has said why in the step's output, which the
-        runner prints.
+        The message names the command and how it ended. What the command said
+        for itself is in the step's output, which the runner prints.
         """
-        if self.call(argv, env=env, cwd=cwd) != 0:
-            raise StepFailed
+        # Checked first, since a missing directory would otherwise surface as
+        # a command that could not be run.
+        if cwd is not None and not cwd.is_dir():
+            raise StepFailed(f"Cannot run `{describe_command(argv)}`: no directory {cwd}")
+        status = self.call(argv, env=env, cwd=cwd)
+        if status != 0:
+            raise command_failed(argv, status)
+
+    def _not_started(self, argv: Sequence[str], error: OSError, cwd: Path | None) -> int:
+        """Note why a command could not start, and return the status a shell would.
+
+        What a shell says and returns, so a missing tool reads the same in a
+        step's log whichever language the step is in.
+        """
+        # subprocess gives the directory as it was passed, a Path or a str.
+        if cwd is not None and str(error.filename) == str(cwd):
+            self.note(f"{cwd}: {error.strerror or error}")
+            return 126
+        if isinstance(error, FileNotFoundError):
+            self.note(f"{argv[0]}: command not found")
+            return 127
+        self.note(f"{argv[0]}: {error.strerror or error}")
+        return 126
+
+    def probe(self, argv: Sequence[str], *, env: dict[str, str] | None = None) -> tuple[int, str]:
+        """Run a command and return its status and what it printed, both streams."""
+        try:
+            done = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env=self.env if env is None else env,
+                check=False,
+            )
+        except FileNotFoundError:
+            return 127, f"{argv[0]}: command not found"
+        except OSError as error:
+            return 126, f"{argv[0]}: {error.strerror or error}"
+        return done.returncode, done.stdout.decode(errors="replace")
 
     def succeeds(self, argv: Sequence[str], *, env: dict[str, str] | None = None) -> bool:
         """Whether a command exits 0. Its output is thrown away."""
@@ -223,9 +299,8 @@ class StepContext:
                 env=self.env,
                 check=False,
             )
-        except FileNotFoundError:
-            self.note(f"{argv[0]}: command not found")
-            return 127
+        except OSError as error:
+            return self._not_started(argv, error, None)
         return done.returncode
 
     def note(self, text: str) -> None:
@@ -267,6 +342,26 @@ def _tty_settings() -> list[Any] | None:
         return None
     finally:
         os.close(fd)
+
+
+def _unexpected(error: Exception, *, logged: bool) -> str:
+    """The console's account of an exception a step did not expect.
+
+    The type and message, so the failure has a name without opening the log.
+    """
+    message = str(error)
+    reason = f"{type(error).__name__}: {message}" if message else type(error).__name__
+    if isinstance(error, PermissionError):
+        # The usual cause: a run under sudo, or an earlier root-owned install,
+        # left a directory such as ~/.local owned by root.
+        where = error.filename or "the path"
+        reason += (
+            f"; check who owns {where}, since an earlier run under sudo can leave"
+            " ~/.local owned by root"
+        )
+    if logged:
+        reason += "; see the traceback in the log"
+    return reason
 
 
 def _tail(path: Path, lines: int) -> bytes:
@@ -314,12 +409,24 @@ class Runner:
         self.env = env
         self.host = host or Host.current()
         self._clock = clock
-        self.failed: list[str] = []
+        # Each failed step's title, with why it failed, or "" where it said
+        # nothing.
+        self.failures: dict[str, str] = {}
         self._log_dir: Path | None = None
         self._tty: list[Any] | None = None
         # Whether any failure has been reported. A log left behind by a run
         # that reported none belongs to a step the run stopped inside.
         self._reported = False
+
+    @property
+    def failed(self) -> list[str]:
+        """The titles of the steps that failed, in the order they ran."""
+        return list(self.failures)
+
+    @property
+    def failed_names(self) -> frozenset[str]:
+        """The names of the steps that failed, without the arguments in their titles."""
+        return frozenset(title.split(" ", 1)[0] for title in self.failures)
 
     def run(self, step: Step) -> bool:
         """Run a step. A failure is recorded, or raised if the step is fatal."""
@@ -328,13 +435,13 @@ class Runner:
         started = self._clock()
         try:
             if self.settings.verbose or step.interactive:
-                ok = self._attempt(step, None)
+                reason = self._attempt(step, None)
             else:
                 log_path = self._log_path(step.name)
                 # Unbuffered, so a traceback written here lands after the
                 # output of the commands that ran before it.
                 with log_path.open("wb", buffering=0) as output:
-                    ok = self._attempt(step, output)
+                    reason = self._attempt(step, output)
         finally:
             self.restore_tty()
 
@@ -344,35 +451,46 @@ class Runner:
         if elapsed >= SLOW_SECONDS:
             self.console.log(f"{step.name} took {round(elapsed)}s")
 
-        if log_path is not None:
-            if ok:
+        if reason is None:
+            if log_path is not None:
                 log_path.unlink()
-            else:
-                self.console.err(
-                    f"Output of {step.name}, last {LOG_LINES} lines (all of it: {log_path}):"
-                )
-                self.console.write(_tail(log_path, LOG_LINES))
-        if ok:
             return True
 
+        if log_path is not None:
+            self.console.err(
+                f"Output of {step.name}, last {LOG_LINES} lines (all of it: {log_path}):"
+            )
+            self.console.write(_tail(log_path, LOG_LINES))
         self._reported = True
-        self.console.err(f"Step failed: {step.title}")
+        # After the log's tail, which would otherwise scroll the reason away.
+        line = f"Step failed: {step.title}"
+        if reason:
+            line += f": {reason}"
+        if log_path is not None:
+            line += f" (log: {log_path})"
+        self.console.err(line)
         if step.fatal:
             raise Fatal
-        self.failed.append(step.title)
+        self.failures[step.title] = reason
         return False
 
-    def _attempt(self, step: Step, output: IO[bytes] | None) -> bool:
+    def _attempt(self, step: Step, output: IO[bytes] | None) -> str | None:
+        """Run a step's action. None if it passed, or why it failed, which may be ""."""
         context = StepContext(
-            self.console, self.settings, self.env, output, step.interactive, self.host, step.args
+            self.console,
+            self.settings,
+            self.env,
+            output,
+            step.interactive,
+            self.host,
+            step.args,
+            self.failed_names,
         )
         try:
             step.action(context)
         except StepFailed as failure:
-            if str(failure):
-                self.console.err(str(failure))
-            return False
-        except Exception:
+            return str(failure)
+        except Exception as error:
             # A bug in a step rather than a failed install. It still fails the
             # step alone, and the traceback goes where the step's output went.
             trace = traceback.format_exc().encode()
@@ -380,10 +498,10 @@ class Runner:
                 self.console.write(trace)
             else:
                 output.write(trace)
-            return False
+            return _unexpected(error, logged=output is not None)
         finally:
             context.cleanup()
-        return True
+        return None
 
     def _log_path(self, name: str) -> Path:
         if self._log_dir is None:
@@ -408,19 +526,19 @@ class Runner:
             os.close(fd)
 
     def finish(self) -> int:
-        """Name the failed steps again and return the exit status.
+        """Name the failed steps again, with their reasons, and return the exit status.
 
         A full install runs 60 steps on Linux and 55 on macOS, printing a
         screen or two past the one that broke, so the report at the point of
         failure has scrolled away by the time the run ends.
         """
-        if not self.failed:
+        if not self.failures:
             return 0
-        count = len(self.failed)
+        count = len(self.failures)
         noun = "step" if count == 1 else "steps"
         self.console.err(f"{count} {noun} failed:")
-        for title in self.failed:
-            self.console.detail(title)
+        for title, reason in self.failures.items():
+            self.console.detail(f"{title}: {reason}" if reason else title)
         return 1
 
     def close(self) -> None:

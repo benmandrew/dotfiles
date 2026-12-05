@@ -87,7 +87,12 @@ class FishTest(StepCase):
             " https://ppa.launchpadcontent.net/fish-shell/release-4/ubuntu jammy main\n",
         )
         self.assertEqual(
-            self.called(), ["gpg --output --dearmor", "apt-get update", "apt-get install -y fish"]
+            self.called(),
+            [
+                "gpg --output --dearmor",
+                "apt-get update -o DPkg::Lock::Timeout=300",
+                "apt-get install -o DPkg::Lock::Timeout=300 -y fish",
+            ],
         )
 
     def test_another_key_is_refused(self) -> None:
@@ -95,7 +100,7 @@ class FishTest(StepCase):
         self.recording("apt-get")
         self.assertFalse(self.run_step(STEPS["install_fish"]))
         self.assertIn(
-            "ERROR: fish-shell PPA key does not carry the pinned fingerprint\n", self.said()
+            ": fish-shell PPA key does not carry the pinned fingerprint (log: ", self.said()
         )
         self.assertEqual(self.called(), [])
 
@@ -103,7 +108,7 @@ class FishTest(StepCase):
         self.recording("apt-get")
         self.assertFalse(self.run_step(STEPS["install_fish"]))
         self.assertIn(
-            "ERROR: fish is 3.3.1 after installing from the PPA; need at least 4.0\n",
+            ": fish is 3.3.1 after installing from the PPA; need at least 4.0 (log: ",
             self.said(),
         )
 
@@ -116,4 +121,4 @@ class FishTest(StepCase):
             f' && echo "fish, version 4.2.1" && exit 0\\nexit 1\\n\' >"{broken}"\n',
         )
         self.assertFalse(self.run_step(STEPS["install_fish"]))
-        self.assertIn(f"ERROR: {broken} does not run after installing", self.said())
+        self.assertIn(f": {broken} does not run after installing", self.said())

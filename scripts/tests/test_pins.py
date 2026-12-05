@@ -4,7 +4,7 @@ import os
 import subprocess
 
 from installer import pins
-from installer.runner import Settings, StepContext
+from installer.runner import Settings, StepContext, StepFailed
 
 from .support import StepCase
 
@@ -32,6 +32,10 @@ class PinsFileTest(StepCase):
             ["/bin/bash", "-euc", script], capture_output=True, text=True, check=True
         )
         self.assertEqual(shown.stdout.splitlines(), [f"{k}={v}" for k, v in pins.load().items()])
+
+    def test_a_missing_pin_fails_the_step(self) -> None:
+        with self.assertRaisesRegex(StepFailed, "^NO_SUCH_VERSION is not set in scripts/pins.sh$"):
+            pins.pin("NO_SUCH_VERSION")
 
     def test_parse(self) -> None:
         text = '# comment\nA_VERSION="v1.2.3"\nB_VERSION="$(oops)"\nother="x"\n'

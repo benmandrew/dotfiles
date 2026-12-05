@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from .. import apt, brew, fetch, release, tools
-from ..runner import Step, StepContext, StepFailed
+from ..runner import Step, StepContext, StepFailed, describe_status
 
 REPOSITORY = "obsidianmd/obsidian-releases"
 DESKTOP_RELEASES = f"https://raw.githubusercontent.com/{REPOSITORY}/master/desktop-releases.json"
@@ -306,8 +306,9 @@ def _crontab(context: StepContext) -> str:
 
 
 def _set_crontab(context: StepContext, text: str) -> None:
-    if context.feed(["crontab", "-"], f"{text}\n") != 0:
-        raise StepFailed
+    status = context.feed(["crontab", "-"], f"{text}\n")
+    if status != 0:
+        raise StepFailed(f"Could not write the crontab: `crontab -` {describe_status(status)}")
 
 
 def _without_obsync(crontab: str) -> str:
@@ -437,21 +438,20 @@ def install_obsidian_stack(context: StepContext) -> None:
     headless, unsupported arch), so the two are sequenced here rather than
     chained inside it, and a failure in one still lets the other run.
     """
-    failed = False
-    for half in (install_obsidian, install_obsync):
+    reasons: list[str] = []
+    for label, half in (("Obsidian", install_obsidian), ("obsync", install_obsync)):
         try:
             half(context)
         except StepFailed as failure:
-            if str(failure):
-                context.console.err(str(failure))
-            failed = True
+            reasons.append(f"{label}: {failure or 'failed'}")
         except OSError as failure:
             # A file the first half could not move or write. Caught here, or
             # it would end the step before obsync had its turn.
-            context.console.err(str(failure))
-            failed = True
-    if failed:
-        raise StepFailed
+            reasons.append(f"{label}: {type(failure).__name__}: {failure}")
+    if reasons:
+        # Both halves' reasons in the one message, which the runner prints
+        # after the log rather than before it, where it would scroll away.
+        raise StepFailed("; ".join(reasons))
 
 
 STEPS = (Step("install_obsidian_stack", install_obsidian_stack),)

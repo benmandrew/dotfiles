@@ -60,8 +60,8 @@ class VendorTest(StepCase):
         self.fake("claude", '#!/bin/sh\n[ "$1" = update ]\n')
         self.assertFalse(self.run_step(STEPS["install_claude_code"], upgrade=True))
         said = self.said()
-        self.assertIn("ERROR: claude does not run after installing", said)
-        self.assertIn("ERROR: Reinstall Claude Code with https://claude.ai/install.sh\n", said)
+        self.assertIn(": claude does not run after installing", said)
+        self.assertIn("; reinstall Claude Code with https://claude.ai/install.sh (log: ", said)
 
     def test_tailscale_on_linux(self) -> None:
         self.serve(vendor.TAILSCALE_URL, installs("tailscale", str(self.bin)))

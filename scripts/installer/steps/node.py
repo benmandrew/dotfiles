@@ -43,7 +43,7 @@ def install_node(context: StepContext) -> None:
     # while libnode-dev is still installed.
     if apt.installed(context, "libnode-dev"):
         context.log("Removing distro libnode-dev (conflicts with NodeSource nodejs package)")
-        tools.sudo(context, ["apt-get", "remove", "-y", "libnode-dev"], check=False)
+        tools.sudo(context, apt.apt_get("remove", "-y", "libnode-dev"), check=False)
 
     setup = context.tmpdir() / "setup_lts.x"
     fetch.download(context, SETUP_URL, setup)

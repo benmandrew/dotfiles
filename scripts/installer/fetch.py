@@ -42,10 +42,67 @@ def is_sha256(text: str) -> bool:
     return _SHA256.fullmatch(text) is not None
 
 
+# curl's exit status for the failures that leave no HTTP status behind, as
+# github.py words them for its API calls.
+_CURL_FAILURES = {
+    6: "could not resolve {host}",
+    7: "could not connect to {host}",
+    # An HTTP error whose status the header dump did not catch.
+    22: "HTTP error",
+    23: "could not write the file",
+    28: "timed out",
+    35: "TLS handshake failed",
+    56: "connection reset",
+    60: "TLS certificate not trusted",
+}
+
+
+class DownloadFailed(StepFailed):
+    """A download that failed, with the HTTP status where the server sent one."""
+
+    def __init__(self, url: str, exit_code: int, status: str) -> None:
+        self.url = url
+        self.exit_code = exit_code
+        self.status = status
+        super().__init__(f"Download failed: {url} ({download_reason(url, exit_code, status)})")
+
+
+def download_reason(url: str, exit_code: int, status: str) -> str:
+    """Why curl could not fetch a URL, from its exit status and the HTTP status."""
+    # The HTTP status first, since curl 8 can report a refused HTTP/2
+    # request as exit 56 rather than 22.
+    if status.isdigit() and int(status) >= 400:
+        return f"HTTP {status}"
+    host = url.split("://", 1)[-1].split("/", 1)[0]
+    if exit_code in _CURL_FAILURES:
+        return f"{_CURL_FAILURES[exit_code].format(host=host)}; curl exit {exit_code}"
+    return f"curl exit {exit_code}"
+
+
+def _last_status(headers: Path) -> str:
+    """The last status line's code in a header dump, since -L dumps one per redirect."""
+    try:
+        text = headers.read_text(errors="replace")
+    except OSError:
+        return ""
+    status = ""
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) > 1 and words[0].upper().startswith("HTTP/"):
+            status = words[1]
+    return status
+
+
 def download(context: StepContext, url: str, dest: Path) -> None:
-    """Fetch a URL to a path, failing the step if it cannot be had."""
-    if context.call([*CURL, url, "-o", str(dest)]) != 0:
-        raise StepFailed(f"Download failed: {url}")
+    """Fetch a URL to a path, failing the step if it cannot be had.
+
+    The headers are dumped beside, so a failure can name the HTTP status
+    that -f reduces to an exit code.
+    """
+    headers = context.tmpdir() / "headers"
+    code = context.call([*CURL, url, "-D", str(headers), "-o", str(dest)])
+    if code != 0:
+        raise DownloadFailed(url, code, _last_status(headers))
 
 
 def resolve(context: StepContext, url: str) -> str | None:
@@ -96,7 +153,9 @@ def manifest_sha256(manifest: str, asset: str) -> str | None:
     return expected if is_sha256(expected) else None
 
 
-def verify_sha256(context: StepContext, file: Path, manifest_url: str, asset: str) -> None:
+def verify_sha256(
+    context: StepContext, file: Path, manifest_url: str, asset: str, source: str = ""
+) -> None:
     """Check a downloaded file against a checksum manifest published beside it.
 
     What this buys and what it does not: the manifest sits in the same release
@@ -109,21 +168,26 @@ def verify_sha256(context: StepContext, file: Path, manifest_url: str, asset: st
     try:
         download(context, manifest_url, manifest)
     except StepFailed as failure:
-        context.console.err(str(failure))
-        raise StepFailed(f"Could not fetch the checksum manifest for {asset}") from None
+        raise StepFailed(f"Could not fetch the checksum manifest for {asset}: {failure}") from None
     expected = manifest_sha256(manifest.read_text(errors="replace"), asset)
     if expected is None:
         raise StepFailed(f"No sha256 for {asset} in {manifest_url}")
-    check_sha256(file, expected, asset)
+    check_sha256(file, expected, asset, source)
 
 
-def check_sha256(file: Path, expected: str, asset: str) -> None:
+def check_sha256(file: Path, expected: str, asset: str, source: str = "") -> None:
+    """Fail the step unless a file has the SHA-256 expected. `source` is its URL."""
     actual = sha256_file(file)
     if actual != expected:
-        raise StepFailed(f"Checksum mismatch for {asset}: expected {expected}, got {actual}")
+        origin = f" from {source}" if source else ""
+        raise StepFailed(
+            f"Checksum mismatch for {asset}{origin}: expected {expected}, got {actual}."
+            " Re-run if the download was truncated; if it persists, upstream re-published"
+            " the asset"
+        )
 
 
 def download_verified(context: StepContext, url: str, dest: Path, manifest_url: str) -> None:
     """download, then verify. The manifest names the last part of the URL."""
     download(context, url, dest)
-    verify_sha256(context, dest, manifest_url, url.rsplit("/", 1)[-1])
+    verify_sha256(context, dest, manifest_url, url.rsplit("/", 1)[-1], url)

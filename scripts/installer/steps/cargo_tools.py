@@ -379,11 +379,9 @@ def install_cargo_extras(context: StepContext) -> None:
         try:
             install(context, command)
         except StepFailed as failure:
-            if str(failure):
-                context.console.err(str(failure))
-            failed.append(command)
+            failed.append(f"{command} ({failure})" if str(failure) else command)
     if failed:
-        raise StepFailed(f"cargo tools failed to install: {' '.join(failed)}")
+        raise StepFailed(f"cargo tools failed to install: {'; '.join(failed)}")
 
 
 def _step(name: str, command: str) -> Step:

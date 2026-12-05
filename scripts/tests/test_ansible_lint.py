@@ -39,7 +39,9 @@ class AnsibleLintTest(StepCase):
     def test_without_uv(self) -> None:
         (self.bin / "uv").unlink()
         self.assertFalse(self.run_step(STEPS["install_ansible_lint"]))
-        self.assertIn("ERROR: Missing required command: uv\n", self.said())
+        self.assertIn(
+            ": Missing required command: uv (installed by install_uv) (log: ", self.said()
+        )
 
     def test_macos_is_a_formula(self) -> None:
         self.recording("brew", failing="list")

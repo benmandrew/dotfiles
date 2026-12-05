@@ -93,6 +93,30 @@ class RunTest(ConsoleCase):
         self.assertEqual(self.run_plan(plan), 1)
         self.assertEqual(self.ran, ["base"])
         self.assertNotIn("chezmoi init", self.said())
+        self.assertNotIn("failed:\n", self.said())
+
+    def test_fatal_step_still_names_the_earlier_failures(self) -> None:
+        plan = Plan(
+            requires=(),
+            items=(self.step("one", fail=True), self.step("base", fail=True, fatal=True)),
+        )
+        self.assertEqual(self.run_plan(plan), 1)
+        self.assertTrue(self.said().endswith("ERROR: 1 step failed:\n[install]   one\n"))
+
+    def test_missing_command_names_the_step_that_installs_it(self) -> None:
+        plan = Plan(
+            requires=(),
+            items=(
+                Step("install_no_such_tool", lambda _context: None),
+                self.step("install_other", fail=True),
+                Require(("no-such-tool",)),
+            ),
+        )
+        self.assertEqual(self.run_plan(plan), 1)
+        self.assertIn(
+            "ERROR: Missing required command: no-such-tool (installed by install_no_such_tool)\n",
+            self.said(),
+        )
 
     def test_optional_steps_follow_the_mode(self) -> None:
         plan = Plan(requires=(), items=(OptionalStep("extra", "An extra", self.step("extra")),))

@@ -27,7 +27,7 @@ def install(context: StepContext) -> None:
     context.run(["uv", "tool", "upgrade" if present else "install", "ansible-lint"])
     tool_bin = context.capture(["uv", "tool", "dir", "--bin"])
     if tool_bin is None:
-        raise StepFailed
+        raise StepFailed("uv tool dir --bin failed, so ansible-lint cannot be found")
     target = Path(tool_bin) / "ansible-lint"
     tools.note_shadowed(context, "ansible-lint", target)
     tools.require_runs(context, target, *PROBE)

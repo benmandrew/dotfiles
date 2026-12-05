@@ -106,13 +106,13 @@ class ApiTest(StepCase):
     def test_no_tag_in_the_response(self) -> None:
         self.serve(f"{API}/a/empty/releases/latest", "{}")
         self.assertEqual(self.ask("a/empty"), [])
-        self.assertIn("ERROR: No release tag for a/empty in the GitHub API response\n", self.said())
+        self.assertIn(": No release tag for a/empty in the GitHub API response (log: ", self.said())
 
     def test_failure_gives_the_reason(self) -> None:
         self.serve(f"{API}/a/gone/releases/latest.headers", "HTTP/2 404\r\n\r\n")
         self.assertEqual(self.ask("a/gone"), [])
         self.assertIn(
-            "ERROR: GitHub API request failed for a/gone (HTTP 404; made without a token)\n",
+            ": GitHub API request failed for a/gone (HTTP 404; made without a token) (log: ",
             self.said(),
         )
 
@@ -121,12 +121,14 @@ class ApiTest(StepCase):
         self.serve(f"{latest}.headers", "HTTP/2 403\r\n\r\n")
         self.serve(f"{latest}.body", '{"message": "Repository access blocked"}')
         self.assertEqual(self.ask("a/hidden"), [])
-        self.assertIn("(HTTP 403: Repository access blocked; made without a token)\n", self.said())
+        self.assertIn(
+            "(HTTP 403: Repository access blocked; made without a token) (log: ", self.said()
+        )
 
     def test_network_failure_names_curls_reason(self) -> None:
         self.serve(f"{API}/a/offline/releases/latest.exit", "6\n")
         self.assertEqual(self.ask("a/offline"), [])
-        self.assertIn("(could not resolve api.github.com; curl exit 6)\n", self.said())
+        self.assertIn("(could not resolve api.github.com; curl exit 6) (log: ", self.said())
 
     def scripted(self, *answers: github.Response) -> list[str]:
         """Answer API calls in turn, and return the token each call carried."""
@@ -167,7 +169,7 @@ class ApiTest(StepCase):
             self.assertEqual(self.ask("a/b"), [])
         sleep.assert_not_called()
         self.assertEqual(len(tokens), 1)
-        self.assertIn("retry after 600 s)\n", self.said())
+        self.assertIn("retry after 600 s) (log: ", self.said())
 
     def test_token_from_the_environment(self) -> None:
         self.serve(f"{API}/a/b/releases/latest", '{"tag_name":"v1"}')
@@ -208,10 +210,10 @@ class ApiTest(StepCase):
 
         self.serve(f"{API}/a/b/releases/tags/v1", release(f"sha256:{'d' * 64}"))
         self.assertFalse(self.run_action(fetch_it))
-        self.assertIn("ERROR: Checksum mismatch for tool.tar.gz: expected ddd", self.said())
+        self.assertIn(": Checksum mismatch for tool.tar.gz: expected ddd", self.said())
 
         self.serve(f"{API}/a/b/releases/tags/v1", release(""))
         self.assertFalse(self.run_action(fetch_it))
         self.assertIn(
-            "ERROR: No sha256 digest for tool.tar.gz in the a/b v1 release\n", self.said()
+            ": No sha256 digest for tool.tar.gz in the a/b v1 release (log: ", self.said()
         )

@@ -3,7 +3,16 @@ from __future__ import annotations
 import unittest
 from collections.abc import Iterator
 
-from installer.plan import LINUX, MACOS, OptionalStep, Plan, Require, UnsupportedPlatform, plan_for
+from installer.plan import (
+    LINUX,
+    MACOS,
+    OptionalStep,
+    Plan,
+    Require,
+    UnsupportedPlatform,
+    missing_command,
+    plan_for,
+)
 from installer.runner import Step
 from installer.steps import STEPS
 
@@ -81,6 +90,49 @@ class PlanTest(unittest.TestCase):
             plan_for("Darwin", "x86_64")
         with self.assertRaises(UnsupportedPlatform):
             plan_for("FreeBSD", "amd64")
+
+
+class MissingCommandTest(unittest.TestCase):
+    def test_names_the_step_that_installs_it(self) -> None:
+        self.assertEqual(
+            missing_command(LINUX, "cargo"),
+            "Missing required command: cargo (installed by install_rust)",
+        )
+        self.assertEqual(
+            missing_command(LINUX, "uv", frozenset({"install_uv"})),
+            "Missing required command: uv (installed by install_uv; see its failure above)",
+        )
+        # Optional steps count too.
+        self.assertEqual(
+            missing_command(MACOS, "typst"),
+            "Missing required command: typst (installed by install_typst)",
+        )
+
+    def test_names_the_package_a_step_is_given(self) -> None:
+        self.assertEqual(
+            missing_command(LINUX, "unzip"),
+            "Missing required command: unzip (from the unzip package, installed by"
+            " install_apt_packages_if_missing)",
+        )
+        self.assertEqual(
+            missing_command(LINUX, "make"),
+            "Missing required command: make (from the build-essential package, installed by"
+            " install_apt_packages_if_missing)",
+        )
+        self.assertEqual(
+            missing_command(MACOS, "node"),
+            "Missing required command: node (from the node package, installed by"
+            " install_brew_formulae_if_missing)",
+        )
+
+    def test_falls_back_to_a_system_package(self) -> None:
+        self.assertEqual(
+            missing_command(LINUX, "ssh-keygen"),
+            "Missing required command: ssh-keygen (install the openssh-client package)",
+        )
+        self.assertEqual(
+            missing_command(LINUX, "no-such-tool"), "Missing required command: no-such-tool"
+        )
 
 
 if __name__ == "__main__":

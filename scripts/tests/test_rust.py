@@ -53,7 +53,9 @@ class RustTest(StepCase):
 
     def test_no_installer_no_rust(self) -> None:
         self.assertFalse(self.run_step(STEPS["install_rust"]))
-        self.assertIn(f"ERROR: Download failed: {rust.RUSTUP_URL}\n", self.said())
+        self.assertIn(
+            f": Download failed: {rust.RUSTUP_URL} (HTTP error; curl exit 22) (log: ", self.said()
+        )
 
 
 class RustAnalyzerTest(StepCase):
@@ -72,4 +74,6 @@ class RustAnalyzerTest(StepCase):
 
     def test_without_rustup(self) -> None:
         self.assertFalse(self.run_step(STEPS["install_rust_analyzer"]))
-        self.assertIn("ERROR: Missing required command: rustup\n", self.said())
+        self.assertIn(
+            ": Missing required command: rustup (installed by install_rust) (log: ", self.said()
+        )

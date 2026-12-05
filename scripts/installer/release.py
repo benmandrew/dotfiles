@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from . import fetch
-from .runner import StepContext
+from .runner import StepContext, StepFailed
 
 
 def asset_url(repo: str, tag: str, asset: str) -> str:
@@ -22,12 +22,22 @@ def download(
     for a release that publishes none.
     """
     dest = context.tmpdir() / asset
-    if manifest is None:
-        fetch.download(context, asset_url(repo, tag, asset), dest)
-    else:
-        fetch.download_verified(
-            context, asset_url(repo, tag, asset), dest, asset_url(repo, tag, manifest)
-        )
+    try:
+        if manifest is None:
+            fetch.download(context, asset_url(repo, tag, asset), dest)
+        else:
+            fetch.download_verified(
+                context, asset_url(repo, tag, asset), dest, asset_url(repo, tag, manifest)
+            )
+    except fetch.DownloadFailed as failure:
+        # A 404 on a pinned asset means the name or the tag no longer exists
+        # upstream, which a retry will not fix.
+        if failure.status != "404" or failure.url != asset_url(repo, tag, asset):
+            raise
+        raise StepFailed(
+            f"{asset} was not found in {repo} {tag} (HTTP 404); upstream may have deleted or"
+            " renamed it. Check the pin in scripts/pins.sh, or run `make pins`"
+        ) from None
     return dest
 
 
@@ -38,7 +48,12 @@ def unpack(context: StepContext, archive: Path, into: Path | None = None) -> Pat
     release that moves to .tar.xz or .tar.zst needs no change here.
     """
     directory = context.tmpdir() if into is None else into
-    context.run(["tar", "-C", str(directory), "-xf", str(archive)])
+    try:
+        context.run(["tar", "-C", str(directory), "-xf", str(archive)])
+    except StepFailed as failure:
+        raise StepFailed(
+            f"Could not unpack {archive.name} (an error page or a truncated download?): {failure}"
+        ) from None
     return directory
 
 

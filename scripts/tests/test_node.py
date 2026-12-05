@@ -36,7 +36,11 @@ class NodeTest(StepCase):
         self.assertTrue(self.run_step(STEPS["install_node"]))
         self.assertEqual(self.said(), "[install] Installing Node.js LTS\n")
         self.assertEqual(
-            self.called(), ["setup DEBIAN_FRONTEND=noninteractive", "apt-get install -y nodejs"]
+            self.called(),
+            [
+                "setup DEBIAN_FRONTEND=noninteractive",
+                "apt-get install -o DPkg::Lock::Timeout=300 -y nodejs",
+            ],
         )
 
     def test_the_distro_node_is_replaced(self) -> None:
@@ -49,19 +53,21 @@ class NodeTest(StepCase):
             "[install] Node.js 12 < 20; upgrading to LTS\n"
             "[install] Removing distro libnode-dev (conflicts with NodeSource nodejs package)\n",
         )
-        self.assertEqual(self.called()[0], "apt-get remove -y libnode-dev")
+        self.assertEqual(
+            self.called()[0], "apt-get remove -o DPkg::Lock::Timeout=300 -y libnode-dev"
+        )
 
     def test_apt_leaving_the_old_node_fails_the_step(self) -> None:
         self.fake("node", prints("v12.22.9"))
         self.recording("apt-get")
         self.assertFalse(self.run_step(STEPS["install_node"]))
-        self.assertIn("ERROR: Node.js is 12 after installing; need at least 20\n", self.said())
+        self.assertIn(": Node.js is 12 after installing; need at least 20 (log: ", self.said())
 
     def test_a_failed_setup_script(self) -> None:
         self.serve(node.SETUP_URL, "#!/bin/bash\nexit 1\n")
         self.recording("apt-get")
         self.assertFalse(self.run_step(STEPS["install_node"]))
-        self.assertIn("ERROR: NodeSource setup script failed\n", self.said())
+        self.assertIn(": NodeSource setup script failed (log: ", self.said())
         self.assertEqual(self.called(), [])
 
     def test_upgrade_goes_through_the_setup_script_again(self) -> None:
@@ -104,10 +110,10 @@ class NpmGlobalsTest(StepCase):
         # ccusage asks for npm before it looks for itself; the other two after.
         self.fake("ccusage", "#!/bin/sh\n")
         self.assertFalse(self.run_step(STEPS["install_ccusage"]))
-        self.assertTrue(self.said().startswith("[install] ERROR: Missing required command: npm\n"))
-        self.assertFalse(self.run_step(STEPS["install_bash_ls"]))
         self.assertIn(
-            "[install] Installing bash-language-server\n"
-            "[install] ERROR: Missing required command: npm\n",
-            self.said(),
+            ": Missing required command: npm (installed by install_node) (log: ", self.said()
         )
+        self.assertNotIn("Installing", self.said())
+        self.assertFalse(self.run_step(STEPS["install_bash_ls"]))
+        self.assertIn("[install] Installing bash-language-server\n", self.said())
+        self.assertEqual(self.said().count(": Missing required command: npm"), 2)

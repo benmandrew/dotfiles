@@ -113,7 +113,7 @@ def install_docker(context: StepContext) -> None:
     user = context.capture(["id", "-un"])
     groups = context.capture(["id", "-nG", user]) if user else None
     if not user or groups is None:
-        raise StepFailed
+        raise StepFailed("Could not read the user's groups with id, to add the docker group")
     if "docker" not in groups.split():
         context.log(f"Adding {user} to the docker group; log out and back in for it to apply")
         tools.sudo(context, ["usermod", "-aG", "docker", user])

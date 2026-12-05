@@ -65,8 +65,9 @@ def install_claude_code(context: StepContext) -> None:
     try:
         tools.require_runs(context, "claude")
     except StepFailed as failure:
-        context.console.err(str(failure))
-        raise StepFailed("Reinstall Claude Code with https://claude.ai/install.sh") from None
+        raise StepFailed(
+            f"{failure}; reinstall Claude Code with https://claude.ai/install.sh"
+        ) from None
 
 
 def install_tailscale(context: StepContext) -> None:

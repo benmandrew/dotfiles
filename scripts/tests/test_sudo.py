@@ -43,14 +43,19 @@ class AskpassTest(ConsoleCase):
 
 
 class PasswordPromptTest(ConsoleCase):
-    def start(self, typed: list[str], correct: str) -> tuple[dict[str, str], mock.Mock]:
+    def start(
+        self, typed: list[str], correct: str, refusal: bytes = b""
+    ) -> tuple[dict[str, str], mock.Mock]:
         env = {"TMPDIR": self.scratch}
         session = SudoSession(self.console, env)
         self.addCleanup(session.stop)
 
         def verify(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-            status = 0 if kwargs["input"] == f"{correct}\n".encode() else 1
-            return subprocess.CompletedProcess(command, status)
+            if kwargs["input"] == f"{correct}\n".encode():
+                if refusal:
+                    return subprocess.CompletedProcess(command, 1, stderr=refusal)
+                return subprocess.CompletedProcess(command, 0, stderr=b"")
+            return subprocess.CompletedProcess(command, 1, stderr=b"Sorry, try again.\n")
 
         with (
             mock.patch("installer.sudo.os.geteuid", return_value=1000),
@@ -72,6 +77,19 @@ class PasswordPromptTest(ConsoleCase):
         with self.assertRaisesRegex(Fatal, "sudo authentication failed"):
             self.start(["a", "b", "c", "right"], "right")
         self.assertEqual(self.said().count("Sorry, try again"), 2)
+
+    def test_an_account_sudoers_does_not_list_ends_the_run_at_once(self) -> None:
+        for refusal in (
+            b"me is not in the sudoers file.  This incident will be reported.\n",
+            b"Sorry, user me may not run sudo on host.\n",
+        ):
+            with (
+                self.subTest(refusal=refusal),
+                mock.patch("installer.sudo.getpass.getuser", return_value="me"),
+                self.assertRaisesRegex(Fatal, "^me is not allowed to use sudo$"),
+            ):
+                self.start(["right", "right"], "right", refusal)
+        self.assertNotIn("Sorry, try again", self.said())
 
     def test_an_empty_password_falls_back_to_prompting_per_step(self) -> None:
         env, asked = self.start(["typo", ""], "right")

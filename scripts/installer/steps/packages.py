@@ -95,7 +95,7 @@ def _clangd_path(context: StepContext) -> str:
         return "clangd"
     prefix = context.capture(["brew", "--prefix", "llvm"])
     if prefix is None:
-        raise StepFailed
+        raise StepFailed("brew --prefix llvm failed, so clangd cannot be found")
     return f"{prefix}/bin/clangd"
 
 

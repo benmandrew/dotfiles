@@ -157,5 +157,5 @@ class OpamTest(StepCase):
         ):
             self.assertFalse(self.run_step(STEPS["install_opam"], system="Darwin", machine="arm64"))
         self.assertIn(
-            "ERROR: No zlib.h on this Mac; opam packages with C stubs will not build\n", self.said()
+            ": No zlib.h on this Mac; opam packages with C stubs will not build (log: ", self.said()
         )

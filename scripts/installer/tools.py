@@ -9,12 +9,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import fetch
-from .runner import StepContext, StepFailed
+from .runner import StepContext, StepFailed, command_failed, describe_command, describe_status
 from .sudo import sudo_command
 
 _LEADING_DIGITS = re.compile(r"\d+")
 
 OS_RELEASE = Path("/etc/os-release")
+
+# The most of a failed probe's first line that a failure message quotes.
+PROBE_CHARS = 160
 
 
 def os_release(field: str) -> str:
@@ -30,10 +33,24 @@ def os_release(field: str) -> str:
     return ""
 
 
+def missing_command(context: StepContext, command: str) -> StepFailed:
+    """The failure for a missing command, naming the step that installs it."""
+    # Here rather than at the top, since the plan imports every step and the
+    # steps import this module.
+    from .plan import UnsupportedPlatform, plan_for
+    from .plan import missing_command as describe_missing
+
+    try:
+        plan = plan_for(context.host.system, context.host.machine)
+    except UnsupportedPlatform:
+        return StepFailed(f"Missing required command: {command}")
+    return StepFailed(describe_missing(plan, command, context.failed))
+
+
 def require_command(context: StepContext, command: str) -> None:
     """Fail the step unless `command` is on PATH."""
     if context.which(command) is None:
-        raise StepFailed(f"Missing required command: {command}")
+        raise missing_command(context, command)
 
 
 def retry_once(context: StepContext, argv: Sequence[str]) -> None:
@@ -137,12 +154,44 @@ def require_runs(
     probe must print and exit: no network, no GUI, nothing written.
     """
     probe = probe or ("--version",)
-    if context.succeeds([str(command), *probe], env=env):
+    status, output = context.probe([str(command), *probe], env=env)
+    if status == 0:
         return
-    resolved = context.which(str(command)) or "not on PATH"
+    shown = " ".join(probe)
+    resolved = str(command) if os.sep in str(command) else context.which(str(command)) or ""
+    problem = ""
+    if not resolved:
+        # On PATH but without its executable bit is not the same fault as
+        # absent, and `which` reports both as nothing.
+        present = _on_path(context, str(command))
+        problem = f"{present} is not executable" if present else "not on PATH"
+    elif not Path(resolved).exists():
+        problem = "no such file"
+    elif not os.access(resolved, os.X_OK):
+        problem = "not executable"
+    if problem:
+        raise StepFailed(
+            f"{command} does not run after installing ({problem}; probed with '{shown}')"
+        )
+    # The first line the probe printed, since a binary built for another
+    # architecture or a newer glibc says so there and nowhere else.
+    said = next((line.strip() for line in output.splitlines() if line.strip()), "")
+    if len(said) > PROBE_CHARS:
+        said = f"{said[: PROBE_CHARS - 3].rstrip()}..."
+    detail = f"; it said: {said}" if said else ""
     raise StepFailed(
-        f"{command} does not run after installing ({resolved}; probed with '{' '.join(probe)}')"
+        f"{command} does not run after installing ({resolved}; probed with"
+        f" '{shown}', which {describe_status(status)}{detail})"
     )
+
+
+def _on_path(context: StepContext, command: str) -> str:
+    """The first file called `command` on the steps' PATH, executable or not."""
+    for directory in context.env.get("PATH", os.defpath).split(os.pathsep):
+        candidate = Path(directory or ".") / command
+        if candidate.is_file():
+            return str(candidate)
+    return ""
 
 
 def note_shadowed(context: StepContext, command: str, target: str | Path) -> None:
@@ -190,15 +239,19 @@ def sudo(context: StepContext, argv: Sequence[object], *, check: bool = True) ->
     """
     status = context.call([*sudo_command(context.env), *map(str, argv)])
     if check and status != 0:
-        raise StepFailed
+        raise command_failed(["sudo", *argv], status)
     return status
 
 
 def sudo_write(context: StepContext, path: Path, text: str, *, append: bool = False) -> None:
     """Write a root-owned file through `sudo tee`, failing the step if it cannot."""
     tee = ["tee", "-a"] if append else ["tee"]
-    if context.feed([*sudo_command(context.env), *tee, str(path)], text) != 0:
-        raise StepFailed
+    status = context.feed([*sudo_command(context.env), *tee, str(path)], text)
+    if status != 0:
+        raise StepFailed(
+            f"Could not write {path} as root: `{describe_command(['sudo', *tee, path])}`"
+            f" {describe_status(status)}"
+        )
 
 
 def local_bin(context: StepContext) -> Path:

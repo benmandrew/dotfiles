@@ -15,17 +15,31 @@ from .runner import StepContext, StepFailed
 KEYRINGS = Path("/etc/apt/keyrings")
 SOURCES = Path("/etc/apt/sources.list.d")
 
+# Wait up to five minutes for the dpkg lock rather than failing at once. A
+# fresh Ubuntu runs unattended-upgrades soon after its first boot, which holds
+# the lock for minutes, just when an install is likeliest.
+LOCK_WAIT = ("-o", "DPkg::Lock::Timeout=300")
+
+
+def apt_get(command: str, *args: object) -> list[object]:
+    """An apt-get command line that waits for the dpkg lock.
+
+    The option follows the subcommand, which apt-get accepts anywhere, so the
+    subcommand stays the first argument.
+    """
+    return ["apt-get", command, *LOCK_WAIT, *args]
+
 
 def installed(context: StepContext, package: str) -> bool:
     return context.succeeds(["dpkg", "-s", package])
 
 
 def update(context: StepContext) -> None:
-    tools.sudo(context, ["apt-get", "update"])
+    tools.sudo(context, apt_get("update"))
 
 
 def install(context: StepContext, *packages: object) -> None:
-    tools.sudo(context, ["apt-get", "install", "-y", *packages])
+    tools.sudo(context, apt_get("install", "-y", *packages))
 
 
 def key_fingerprints(context: StepContext, key: Path) -> list[str]:
@@ -68,7 +82,7 @@ def add_ppa(
     tools.sudo(context, ["install", "-m", "644", binary, keyring])
     arch = context.capture(["dpkg", "--print-architecture"])
     if arch is None:
-        raise StepFailed
+        raise StepFailed(f"Could not add the {label} archive: dpkg --print-architecture failed")
     tools.sudo_write(
         context,
         SOURCES / f"{slug}.list",

@@ -130,7 +130,7 @@ def install_btop(context: StepContext) -> None:
     # would shadow the binary installed below.
     if apt.installed(context, "btop"):
         context.log("Removing apt btop (predates GPU support, and shadows ~/.local/bin)")
-        tools.sudo(context, ["apt-get", "purge", "-y", "btop"])
+        tools.sudo(context, apt.apt_get("purge", "-y", "btop"))
         present = context.which("btop") is not None
 
     if present:
@@ -216,7 +216,7 @@ def install_tdf(context: StepContext) -> None:
     tools.load_cargo_env(context)
     cargo = context.which("cargo")
     if cargo is None:
-        raise StepFailed("Missing required command: cargo")
+        raise tools.missing_command(context, "cargo")
     # Into a scratch root rather than ~/.cargo/bin, so the binary lands in
     # ~/.local/bin beside btop, where CI caches both. MuPDF is C, so the
     # build takes the pruned PATH with cargo's directory put back in front.

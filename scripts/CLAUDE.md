@@ -22,7 +22,7 @@ Steps are *idempotent*: they skip a tool already present and upgrade only under 
 
 **Write exact guards.** Match the version number, never a field, since `btop` and `atuin` pad theirs and tags carry a `v`; a mismatch reinstalls on every `--upgrade`. Guard every artefact a step installs, not only its binary.
 
-**Keep apt non-interactive.** `DEBIAN_FRONTEND=noninteractive` stays set, since a debconf dialog inside a held step is invisible. Call `apt-get`, never `apt`, which lacks a stable command-line interface.
+**Keep apt non-interactive.** `DEBIAN_FRONTEND=noninteractive` stays set, since a debconf dialog inside a held step is invisible. Call `apt-get`, never `apt`, which lacks a stable command-line interface, and build the command with `apt.apt_get`, which waits for the dpkg lock that a fresh Ubuntu's unattended-upgrades holds.
 
 **Sudo.** The askpass helper and keepalive start before `install_homebrew`, whose installer runs `sudo -k` on exit unless sudo is already active. Homebrew resets the sudo timestamp on every invocation, which is why the helper exists. Leave `-A` off a sudo call that must never prompt.
 

@@ -73,7 +73,7 @@ class GoTest(StepCase):
         self.fake("go", fake_go("go1.18.1"), self.root / "bin")
         self.serve_release(digest="a" * 64)
         self.assertFalse(self.run_go())
-        self.assertIn(f"ERROR: Checksum mismatch for {PIN}.linux-arm64.tar.gz", self.said())
+        self.assertIn(f": Checksum mismatch for {PIN}.linux-arm64.tar.gz", self.said())
         self.assertIn("go1.18.1", (self.root / "bin/go").read_text())
 
     def test_upgrade(self) -> None:
@@ -99,10 +99,10 @@ class GoTest(StepCase):
 
     def test_upgrade_without_go_dev(self) -> None:
         self.assertFalse(self.run_go(upgrade=True))
-        self.assertIn("ERROR: Could not read the current Go release from go.dev\n", self.said())
+        self.assertIn(": Could not read the current Go release from go.dev (log: ", self.said())
         self.serve("https://go.dev/VERSION?m=text", "\n")
         self.assertFalse(self.run_go(upgrade=True))
-        self.assertIn("ERROR: go.dev returned no version\n", self.said())
+        self.assertIn(": go.dev returned no version (log: ", self.said())
 
     def test_unsupported_arch(self) -> None:
         self.assertTrue(self.run_step(STEPS["install_go"], machine="riscv64"))

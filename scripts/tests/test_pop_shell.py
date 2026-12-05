@@ -149,7 +149,7 @@ class PopShellTest(StepCase):
         self.fake("gnome-shell", prints("GNOME Shell 46.0"))
         self.assertFalse(self.run_step(STEPS["install_pop_shell_extension"]))
         self.assertIn(
-            "ERROR: Pop Shell's master_jammy branch supports GNOME Shell 40 to 44, not 46",
+            ": Pop Shell's master_jammy branch supports GNOME Shell 40 to 44, not 46",
             self.said(),
         )
         self.assertEqual(self.requests(), [])
@@ -158,7 +158,7 @@ class PopShellTest(StepCase):
         self.offer(COMMIT)
         self.fake("make", "#!/bin/sh\nexit 0\n")
         self.assertFalse(self.run_step(STEPS["install_pop_shell_extension"]))
-        self.assertIn("ERROR: Pop Shell: the build left no extension.js", self.said())
+        self.assertIn(": Pop Shell: the build left no extension.js", self.said())
         self.assertFalse(self.extension.exists())
 
     def test_unreadable_branch_tip_fails(self) -> None:
@@ -166,5 +166,5 @@ class PopShellTest(StepCase):
         self.assertTrue(self.run_step(STEPS["install_pop_shell_extension"]))
         self.fake("git", "#!/bin/sh\nexit 2\n")
         self.assertFalse(self.run_step(STEPS["install_pop_shell_extension"], upgrade=True))
-        self.assertIn("ERROR: Pop Shell: could not read the tip of master_jammy from", self.said())
+        self.assertIn(": Pop Shell: could not read the tip of master_jammy from", self.said())
         self.assertEqual(self.commit(), COMMIT)

@@ -96,7 +96,15 @@ def configure_nix_trusted_user(context: StepContext) -> None:
     trusted-users, which defaults to root alone. Trusting the user is what
     makes the chezmoi-managed nix.conf take effect.
     """
-    user = pwd.getpwuid(os.geteuid()).pw_name
+    try:
+        user = pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        # trusted-users takes a name, and an account missing from the password
+        # database has none to give it.
+        context.log(
+            f"UID {os.geteuid()} has no password database entry; skipping Nix trusted-users"
+        )
+        return
     trusted = re.compile(rf"^\s*(extra-)?trusted-users\s*=.*\b{re.escape(user)}\b", re.MULTILINE)
     if trusted.search(_read(SYSTEM_CONF)):
         return
@@ -171,7 +179,7 @@ def _fetch_direnvrc(context: StepContext, tag: str, target: Path) -> None:
     # Only the pinned tag has a known hash. --upgrade takes whatever tag is
     # newest, so that file is checked for its version line alone.
     if tag == pins.pin(PIN):
-        fetch.check_sha256(fetched, DIRENVRC_SHA256, "direnvrc")
+        fetch.check_sha256(fetched, DIRENVRC_SHA256, "direnvrc", url)
     declared = _installed_version(fetched)
     if declared != tag:
         raise StepFailed(f"{url} is not nix-direnv {tag} (it declares '{declared}')")

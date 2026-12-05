@@ -85,7 +85,7 @@ class ReleaseBinaryTest(CargoToolCase):
         name = f"ripgrep-{pins.pin('RIPGREP_VERSION')}-{MUSL_X86}.tar.gz"
         self.serve(url("RIPGREP_VERSION", f"{name}.sha256"), f"{'a' * 64}\n")
         self.assertFalse(self.run_step(STEPS["install_ripgrep"]))
-        self.assertIn(f"ERROR: Checksum mismatch for {name}", self.said())
+        self.assertIn(f": Checksum mismatch for {name}", self.said())
         self.assertFalse(self.local("rg").exists())
 
     def test_present_is_skipped(self) -> None:
@@ -193,7 +193,9 @@ class SourceBuildTest(CargoToolCase):
 
     def test_no_cargo(self) -> None:
         self.assertFalse(self.run_step(STEPS["install_eza"], system="Darwin", machine="arm64"))
-        self.assertIn("ERROR: Missing required command: cargo\n", self.said())
+        self.assertIn(
+            ": Missing required command: cargo (installed by install_rust) (log: ", self.said()
+        )
 
 
 class ExtrasTest(CargoToolCase):
@@ -213,9 +215,9 @@ class ExtrasTest(CargoToolCase):
         said = self.said()
         for name in cargo_tools.EXTRAS:
             self.assertIn(f"[install] Installing {name}\n", said)
-        self.assertIn(
-            "ERROR: cargo tools failed to install: cargo-fuzz cargo-llvm-cov samply\n", said
-        )
+        self.assertIn(": cargo tools failed to install: cargo-fuzz (", said)
+        # Each tool's own reason is in the step's, not printed ahead of the log.
+        self.assertRegex(said, r"; cargo-llvm-cov \(.*\); samply \(.*\) \(log: ")
         self.assertTrue(self.local("cargo-audit").is_file())
         self.assertTrue(self.local("cross").is_file())
         # The tag is a path, which goes into the download URL as it is.

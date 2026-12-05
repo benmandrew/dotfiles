@@ -59,7 +59,11 @@ class DockerLinuxTest(StepCase):
         )
         self.assertEqual(
             self.called(),
-            ["apt-get update", f"apt-get install -y {ALL}", "usermod -aG docker ben"],
+            [
+                "apt-get update -o DPkg::Lock::Timeout=300",
+                f"apt-get install -o DPkg::Lock::Timeout=300 -y {ALL}",
+                "usermod -aG docker ben",
+            ],
         )
         self.assertEqual((self.keyrings / "docker.asc").read_text(), "key")
         self.assertEqual(
@@ -100,7 +104,8 @@ class DockerLinuxTest(StepCase):
         self.assertEqual(
             self.called()[1:],
             [
-                "apt-get install -y docker-buildx-plugin docker-compose-plugin",
+                "apt-get install -o DPkg::Lock::Timeout=300 -y docker-buildx-plugin"
+                " docker-compose-plugin",
                 "systemctl is-enabled --quiet docker.service",
                 "systemctl enable --now docker.service",
             ],
@@ -111,7 +116,7 @@ class DockerLinuxTest(StepCase):
         self.installer("apt-get", creates="docker")
         self.assertTrue(self.step(upgrade=True))
         self.assertIn("[install] Upgrading Docker\n", self.said())
-        self.assertIn(f"apt-get install -y {ALL}", self.called())
+        self.assertIn(f"apt-get install -o DPkg::Lock::Timeout=300 -y {ALL}", self.called())
 
     def test_a_key_with_another_fingerprint(self) -> None:
         self.fake("gpg", GPG.replace(FINGERPRINT, "0" * 40))

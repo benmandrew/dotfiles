@@ -13,6 +13,14 @@ os_name="$(uname -s)"
 
 ok=0
 fail=0
+# The names of the failed checks, for the summary at the end, since their
+# [FAIL] lines are scattered among a few hundred others.
+failed_names=""
+
+record_fail() {
+    ((fail++)) || true
+    failed_names="${failed_names}${failed_names:+, }$1"
+}
 
 # check_cmd <name> [probe args...]
 #
@@ -31,10 +39,10 @@ check_cmd() {
     [[ $# -eq 0 ]] && set -- --version
     if ! path="$(command -v "${name}" 2>/dev/null)"; then
         printf "\033[1;31m[FAIL]\033[0m %s (not found)\n" "${name}" >&2
-        ((fail++)) || true
+        record_fail "${name}"
     elif [[ "$1" != "--no-probe" ]] && ! (cd / && "${name}" "$@") </dev/null >/dev/null 2>&1; then
         printf "\033[1;31m[FAIL]\033[0m %s (found at %s but \`%s\` fails)\n" "${name}" "${path}" "${name} $*" >&2
-        ((fail++)) || true
+        record_fail "${name}"
     else
         printf "\033[1;32m[ok]\033[0m   %s\n" "${name}"
         ((ok++)) || true
@@ -49,7 +57,7 @@ check_dir() {
         ((ok++)) || true
     else
         printf "\033[1;31m[FAIL]\033[0m %s (%s)\n" "${name}" "${path}" >&2
-        ((fail++)) || true
+        record_fail "${name}"
     fi
 }
 
@@ -61,7 +69,7 @@ check_file() {
         ((ok++)) || true
     else
         printf "\033[1;31m[FAIL]\033[0m %s (%s)\n" "${name}" "${path}" >&2
-        ((fail++)) || true
+        record_fail "${name}"
     fi
 }
 
@@ -181,7 +189,7 @@ check_bash_version() {
     else
         printf "\033[1;31m[FAIL]\033[0m bash >= 4.4 for nix-direnv (login shell resolves bash to %s, version %s)\n" \
             "${bash_path:-none}" "${version:-unknown}" >&2
-        ((fail++)) || true
+        record_fail "bash >= 4.4"
     fi
 }
 
@@ -206,7 +214,7 @@ check_login_shell() {
             "${shell:-unknown}" "${user}"
     else
         printf "\033[1;31m[FAIL]\033[0m login shell is %s, not fish\n" "${shell:-unknown}" >&2
-        ((fail++)) || true
+        record_fail "login shell"
     fi
 }
 
@@ -292,7 +300,7 @@ if [[ "${headless_linux}" == false ]]; then
             ((ok++)) || true
         else
             printf "\033[1;31m[FAIL]\033[0m nerd-font\n" >&2
-            ((fail++)) || true
+            record_fail "nerd-font"
         fi
     else
         check_dir "nerd-font" "${HOME}/.local/share/fonts/CodeNewRomanNerdFont"
@@ -393,7 +401,7 @@ check_nvim_version() {
         ((ok++)) || true
     else
         printf "\033[1;31m[FAIL]\033[0m nvim >= 0.12 (found %s)\n" "${line:-nothing}" >&2
-        ((fail++)) || true
+        record_fail "nvim >= 0.12"
     fi
 }
 
@@ -401,4 +409,7 @@ check_cmd nvim
 check_nvim_version
 
 printf "\n%d passed, %d failed\n" "${ok}" "${fail}"
+if ((fail > 0)); then
+    printf "Failed: %s\n" "${failed_names}"
+fi
 ((fail == 0))

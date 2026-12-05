@@ -32,16 +32,56 @@ class ToolsTest(StepCase):
             self.run_action(lambda context: tools.require_runs(context, "bad", "version", "-q"))
         )
         self.assertIn(
-            f"ERROR: bad does not run after installing ({self.bin}/bad;"
-            " probed with 'version -q')\n",
+            f": bad does not run after installing ({self.bin}/bad;"
+            " probed with 'version -q', which exited 3) (log: ",
             self.said(),
         )
+
+    def test_require_runs_quotes_what_the_probe_said(self) -> None:
+        # What a binary for the wrong glibc says, on stderr and nowhere else.
+        self.fake(
+            "old",
+            '#!/bin/sh\necho >&2\necho "old: version \\`GLIBC_2.39\' not found" >&2\n'
+            "echo more >&2\nexit 1\n",
+        )
+        self.assertFalse(self.run_action(lambda context: tools.require_runs(context, "old")))
+        self.assertIn(
+            f": old does not run after installing ({self.bin}/old; probed with '--version',"
+            " which exited 1; it said: old: version `GLIBC_2.39' not found) (log: ",
+            self.said(),
+        )
+
+    def test_require_runs_names_a_file_that_is_not_executable(self) -> None:
+        plain = self.bin / "plain"
+        plain.write_text("#!/bin/sh\n")
+        self.assertFalse(self.run_action(lambda context: tools.require_runs(context, "plain")))
+        self.assertFalse(self.run_action(lambda context: tools.require_runs(context, plain)))
+        self.assertFalse(
+            self.run_action(lambda context: tools.require_runs(context, self.bin / "gone"))
+        )
+        said = self.said()
+        self.assertIn(
+            f": plain does not run after installing ({plain} is not executable;"
+            " probed with '--version') (log: ",
+            said,
+        )
+        self.assertIn(
+            f": {plain} does not run after installing (not executable;"
+            " probed with '--version') (log: ",
+            said,
+        )
+        self.assertIn(
+            f": {self.bin}/gone does not run after installing (no such file;"
+            " probed with '--version') (log: ",
+            said,
+        )
+        self.assertNotIn("not on PATH", said)
 
     def test_require_command(self) -> None:
         self.fake("here", prints("here"))
         self.assertTrue(self.run_action(lambda context: tools.require_command(context, "here")))
         self.assertFalse(self.run_action(lambda context: tools.require_command(context, "absent")))
-        self.assertIn("ERROR: Missing required command: absent\n", self.said())
+        self.assertIn(": Missing required command: absent (log: ", self.said())
 
     def test_retry_once(self) -> None:
         # Fails on the first call and passes on the second.
@@ -70,11 +110,12 @@ class ToolsTest(StepCase):
         self.assertFalse(
             self.run_action(lambda context: seen.append(tools.sudo(context, ["fails"])))
         )
+        self.assertIn(": `sudo fails` exited 4 (log: ", self.said())
 
     def test_require_runs_names_a_missing_command(self) -> None:
         self.assertFalse(self.run_action(lambda context: tools.require_runs(context, "absent")))
         self.assertIn(
-            "ERROR: absent does not run after installing (not on PATH; probed with '--version')\n",
+            ": absent does not run after installing (not on PATH; probed with '--version') (log: ",
             self.said(),
         )
 
@@ -131,6 +172,10 @@ class SharedStepHelpersTest(StepCase):
     def test_sudo_write_fails_the_step(self) -> None:
         missing = self.home / "no-such-directory" / "conf"
         self.assertFalse(self.run_action(lambda context: tools.sudo_write(context, missing, "x")))
+        self.assertIn(
+            f": Could not write {missing} as root: `sudo tee {missing}` exited 1 (log: ",
+            self.said(),
+        )
 
     def test_run_downloaded_needs_the_download(self) -> None:
         url = "https://example.com/install.sh"
@@ -139,7 +184,7 @@ class SharedStepHelpersTest(StepCase):
             tools.run_downloaded(context, url, ["sh"], "-y")
 
         self.assertFalse(self.run_action(run))
-        self.assertIn(f"ERROR: Download failed: {url}\n", self.said())
+        self.assertIn(f": Download failed: {url} (HTTP error; curl exit 22) (log: ", self.said())
         self.serve(url, '#!/bin/sh\necho "script $*" >>"$FAKE_CALLS"\n')
         self.assertTrue(self.run_action(run))
         self.assertEqual(self.called(), ["script -y"])

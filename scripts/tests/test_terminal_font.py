@@ -91,7 +91,11 @@ class TerminalFontTest(StepCase):
         (self.bin / "unzip").unlink()
         self.env["PATH"] = str(self.bin)
         self.assertFalse(self.run_step(STEP))
-        self.assertIn("ERROR: Missing required command: unzip\n", self.said())
+        self.assertIn(
+            ": Missing required command: unzip (from the unzip package, installed by"
+            " install_apt_packages_if_missing) (log: ",
+            self.said(),
+        )
 
     def test_release_zip_on_macos(self) -> None:
         self.serve_release()

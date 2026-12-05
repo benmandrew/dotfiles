@@ -40,8 +40,9 @@ class ReleaseToolTest(StepCase):
     def test_checksum_mismatch_installs_nothing(self) -> None:
         self.serve_gitleaks(body=b"something else")
         self.assertFalse(self.run_step(STEPS["install_gitleaks"], machine="aarch64"))
-        self.assertIn("ERROR: Checksum mismatch for gitleaks_", self.said())
-        self.assertIn("ERROR: Step failed: install_gitleaks\n", self.said())
+        self.assertIn(
+            "ERROR: Step failed: install_gitleaks: Checksum mismatch for gitleaks_", self.said()
+        )
         self.assertFalse((self.home / ".local/bin/gitleaks").exists())
 
     def test_present_is_skipped_and_upgraded(self) -> None:
@@ -96,7 +97,7 @@ class ReleaseToolTest(StepCase):
 
     def test_a_binary_missing_from_the_tarball(self) -> None:
         self.assertFalse(self.ripgrep_all({"r/rga": prints("rga")}))
-        self.assertIn("ERROR: No rga-preproc binary inside ripgrep_all-", self.said())
+        self.assertIn(": No rga-preproc binary inside ripgrep_all-", self.said())
 
     def test_homebrew_on_macos(self) -> None:
         self.recording("brew", failing="list")
@@ -220,7 +221,7 @@ class DirenvTest(StepCase):
     def test_wrong_digest_installs_nothing(self) -> None:
         self.serve_direnv(digest="a" * 64)
         self.assertFalse(self.run_step(STEPS["install_direnv"]))
-        self.assertIn("ERROR: Checksum mismatch for direnv.linux-amd64", self.said())
+        self.assertIn(": Checksum mismatch for direnv.linux-amd64", self.said())
         self.assertFalse((self.home / ".local/bin/direnv").exists())
 
     def test_present_is_skipped(self) -> None:

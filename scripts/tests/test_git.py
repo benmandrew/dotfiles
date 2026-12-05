@@ -79,7 +79,12 @@ class GitTest(StepCase):
             " https://ppa.launchpadcontent.net/git-core/ppa/ubuntu jammy main\n",
         )
         self.assertEqual(
-            self.called(), ["gpg --output --dearmor", "apt-get update", "apt-get install -y git"]
+            self.called(),
+            [
+                "gpg --output --dearmor",
+                "apt-get update -o DPkg::Lock::Timeout=300",
+                "apt-get install -o DPkg::Lock::Timeout=300 -y git",
+            ],
         )
 
     def test_upgrade_goes_to_the_ppa_whatever_is_installed(self) -> None:
@@ -97,7 +102,7 @@ class GitTest(StepCase):
         self.recording("apt-get")
         self.assertFalse(self.run_step(STEPS["install_git"]))
         self.assertIn(
-            "ERROR: git-core PPA key does not carry the pinned fingerprint\n", self.said()
+            ": git-core PPA key does not carry the pinned fingerprint (log: ", self.said()
         )
         self.assertEqual(self.called(), [])
         self.assertFalse(self.keyrings.exists())
@@ -106,6 +111,6 @@ class GitTest(StepCase):
         self.recording("apt-get")
         self.assertFalse(self.run_step(STEPS["install_git"]))
         self.assertIn(
-            "ERROR: git is 2.34.1 after installing from the PPA; need at least 2.35.0\n",
+            ": git is 2.34.1 after installing from the PPA; need at least 2.35.0 (log: ",
             self.said(),
         )

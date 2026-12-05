@@ -28,8 +28,8 @@ class ElanTest(StepCase):
         self.serve(f"{BASE}/elan-x86_64-unknown-linux-gnu.tar.gz", self.tarball({"README": "x"}))
         self.assertFalse(self.run_step(STEPS["install_elan"]))
         self.assertIn(
-            "ERROR: No elan-init inside elan-x86_64-unknown-linux-gnu.tar.gz;"
-            " upstream layout changed\n",
+            ": No elan-init inside elan-x86_64-unknown-linux-gnu.tar.gz;"
+            " upstream layout changed (log: ",
             self.said(),
         )
 

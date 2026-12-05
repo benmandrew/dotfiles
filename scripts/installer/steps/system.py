@@ -7,7 +7,7 @@ import os
 import pwd
 from pathlib import Path
 
-from .. import shell, tools
+from .. import apt, shell, tools
 from ..runner import Step, StepContext, StepFailed
 
 HOMEBREW_URL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
@@ -34,12 +34,12 @@ def install_homebrew(context: StepContext) -> None:
     context.log("Installing Homebrew")
     tools.run_downloaded(context, HOMEBREW_URL, ["/bin/bash"])
     if not os.access(BREW, os.X_OK):
-        return
+        raise StepFailed(f"The Homebrew installer exited 0 but left no {BREW}")
     # HOMEBREW_PREFIX, PATH and the rest, for every step that follows. Named
     # as bash, since brew otherwise picks a syntax from its parent process.
     shellenv = context.capture([str(BREW), "shellenv", "bash"])
     if shellenv is None:
-        raise StepFailed
+        raise StepFailed(f"{BREW} shellenv failed, so later steps cannot find brew")
     script = context.tmpdir() / "shellenv.sh"
     script.write_text(f"{shellenv}\n")
     shell.source(context, script)
@@ -83,7 +83,13 @@ def install_login_shell(context: StepContext) -> None:
     Never the fish first on PATH, which may sit under ~/.nix-profile and break
     when that profile is upgraded or garbage collected.
     """
-    user = pwd.getpwuid(os.geteuid()).pw_name
+    try:
+        user = pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        # The same account install_login_shell skips below: chsh cannot
+        # change one the password database does not hold.
+        context.log(f"UID {os.geteuid()} has no password database entry; skipping login shell")
+        return
     current = login_shell(context, user)
     if Path(current).name == "fish" and os.access(current, os.X_OK) and current in _lines(SHELLS):
         context.log(f"Login shell is already {current}; skipping")
@@ -131,7 +137,7 @@ def install_perf(context: StepContext) -> None:
     # the archive, so this install is best-effort: warn and continue rather
     # than failing the whole script.
     packages = ["linux-tools-generic", kernel_tools]
-    if tools.sudo(context, ["apt-get", "install", "-y", *packages], check=False) != 0:
+    if tools.sudo(context, apt.apt_get("install", "-y", *packages), check=False) != 0:
         context.log(
             f"WARNING: failed to install {kernel_tools} (perf); skipping, this is expected"
             " on some cloud kernels"

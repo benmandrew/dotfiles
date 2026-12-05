@@ -66,7 +66,7 @@ class ObsidianLinuxTest(ObsidianCase):
         self.assertTrue(self.app_step())
         self.assertEqual(self.said(), "[install] Installing Obsidian 1.13.7\n" + HINT)
         (call,) = self.called()
-        self.assertTrue(call.startswith("apt-get install -y /"))
+        self.assertTrue(call.startswith("apt-get install -o DPkg::Lock::Timeout=300 -y /"))
         self.assertTrue(call.endswith("/obsidian_1.13.7_amd64.deb"))
 
     def test_an_installed_deb(self) -> None:
@@ -382,9 +382,10 @@ class StackTest(ObsidianCase):
         self.fake("git", GIT)
         self.assertFalse(self.run_step(STEPS["install_obsidian_stack"]))
         said = self.said()
-        self.assertIn("Download failed", said)
         self.assertIn("[install] Cloning obsync\n", said)
-        self.assertLess(said.index("Download failed"), said.index("Cloning obsync"))
+        # The app's failure is named once both halves have had their turn.
+        self.assertIn(": Obsidian: Download failed", said)
+        self.assertLess(said.index("Cloning obsync"), said.index("Download failed"))
 
     def test_a_file_error_in_the_app_install_still_sets_up_obsync(self) -> None:
         self.fake("git", GIT)
@@ -392,7 +393,10 @@ class StackTest(ObsidianCase):
         with mock.patch.object(obsidian, "install_obsidian", side_effect=denied):
             self.assertFalse(self.run_step(STEPS["install_obsidian_stack"]))
         said = self.said()
-        self.assertIn("Permission denied: '/opt/obsidian'\n", said)
+        self.assertIn(
+            ": Obsidian: PermissionError: [Errno 13] Permission denied: '/opt/obsidian' (log: ",
+            said,
+        )
         self.assertIn("[install] Cloning obsync\n", said)
 
     def test_both_halves(self) -> None:

@@ -128,7 +128,7 @@ def install_moor(context: StepContext) -> None:
         )
         gobin = context.capture(["go", "env", "GOBIN"])
         if gobin is None:
-            raise StepFailed
+            raise StepFailed("go env GOBIN failed, so the moor just built cannot be found")
         if not gobin:
             gobin = f"{context.capture(['go', 'env', 'GOPATH']) or ''}/bin"
         tools.note_shadowed(context, "moor", f"{gobin}/moor")
