@@ -8,6 +8,11 @@
 # `origin/main` rather than `main`. This was an alias in dot_gitconfig.tmpl
 # until that flag needed somewhere to live: a git alias appends its arguments
 # to a fixed command line and cannot branch on one.
+#
+# --refs writes each row as "<full refname>\t<row>" for the `gbs` picker in the
+# shell config, which needs a name it can switch to: a short name such as
+# `origin/main` does not say where the remote's name ends. The rows feed
+# fzf --ansi rather than a terminal, so --refs asks for colour itself.
 
 format='%(HEAD) %(color:yellow)%(refname:short)%(color:reset) - %(color:red)%(objectname:short)%(color:reset) - %(contents:subject) - %(color:blue)%(authorname)%(color:reset) (%(color:green)%(committerdate:relative)%(color:reset))'
 
@@ -15,6 +20,7 @@ format='%(HEAD) %(color:yellow)%(refname:short)%(color:reset) - %(color:red)%(ob
 # to for-each-ref, so `git bv --all --count=10` works in either order. The
 # rotate idiom rebuilds the positional parameters, POSIX sh having no arrays.
 all=0
+refs=0
 argc=$#
 while [ "$argc" -gt 0 ]; do
     arg=$1
@@ -22,9 +28,15 @@ while [ "$argc" -gt 0 ]; do
     argc=$((argc - 1))
     case $arg in
         --all) all=1 ;;
+        --refs) refs=1 ;;
         *) set -- "$@" "$arg" ;;
     esac
 done
+
+if [ "$refs" -eq 1 ]; then
+    format="%(refname)%09$format"
+    set -- --color=always "$@"
+fi
 
 if [ "$all" -eq 1 ]; then
     # refs/remotes/ also matches refs/remotes/origin/HEAD, the symbolic ref
