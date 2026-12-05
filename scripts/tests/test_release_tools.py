@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from installer import pins
 from installer.steps import STEPS
 
@@ -187,3 +189,55 @@ class TreehouseTest(StepCase):
         self.assertTrue(self.run_step(STEPS["install_treehouse"], upgrade=True))
         self.assertIn("[install] Upgrading treehouse to v9.0.0\n", self.said())
         self.assertIn("v9.0.0", (self.home / ".local/bin/treehouse").read_text())
+
+
+class DirenvTest(StepCase):
+    TAG = pins.pin("DIRENV_VERSION")
+
+    def serve_direnv(self, asset: str = "direnv.linux-amd64", digest: str = "") -> bytes:
+        body = prints(f"{self.TAG.removeprefix('v')}").encode()
+        self.serve(url("DIRENV_VERSION", asset), body)
+        entry = {"name": asset, "digest": f"sha256:{digest or sha256(body)}"}
+        self.serve(
+            f"{API}/direnv/direnv/releases/tags/{self.TAG}",
+            json.dumps({"tag_name": self.TAG, "assets": [entry]}),
+        )
+        return body
+
+    def test_install(self) -> None:
+        body = self.serve_direnv()
+        self.assertTrue(self.run_step(STEPS["install_direnv"]))
+        self.assertEqual(self.said(), "[install] Installing direnv\n")
+        self.assertEqual((self.home / ".local/bin/direnv").read_bytes(), body)
+        # The asset comes from the pinned tag; only its digest needs the API.
+        self.assertNotIn(f"{API}/direnv/direnv/releases/latest", self.requests())
+
+    def test_macos_takes_the_darwin_asset(self) -> None:
+        self.serve_direnv("direnv.darwin-arm64")
+        self.assertTrue(self.run_step(STEPS["install_direnv"], system="Darwin", machine="arm64"))
+        self.assertEqual(self.said(), "[install] Installing direnv\n")
+
+    def test_wrong_digest_installs_nothing(self) -> None:
+        self.serve_direnv(digest="a" * 64)
+        self.assertFalse(self.run_step(STEPS["install_direnv"]))
+        self.assertIn("ERROR: Checksum mismatch for direnv.linux-amd64", self.said())
+        self.assertFalse((self.home / ".local/bin/direnv").exists())
+
+    def test_present_is_skipped(self) -> None:
+        self.fake("direnv", prints("2.0.0"))
+        self.assertTrue(self.run_step(STEPS["install_direnv"]))
+        self.assertEqual(self.said(), "[install] direnv already installed; skipping\n")
+        self.assertEqual(self.requests(), [])
+
+    def test_a_truncated_direnv_is_reinstalled(self) -> None:
+        self.fake("direnv", "#!/bin/sh\nexit 126\n")
+        self.serve_direnv()
+        self.assertTrue(self.run_step(STEPS["install_direnv"]))
+        self.assertIn("[install] Installing direnv\n", self.said())
+
+    def test_upgrade_at_the_pin_is_skipped(self) -> None:
+        version = self.TAG.removeprefix("v")
+        self.fake("direnv", prints(version))
+        self.serve(f"{API}/direnv/direnv/releases/latest", json.dumps({"tag_name": self.TAG}))
+        self.assertTrue(self.run_step(STEPS["install_direnv"], upgrade=True))
+        self.assertEqual(self.said(), f"[install] direnv {version} already at latest; skipping\n")

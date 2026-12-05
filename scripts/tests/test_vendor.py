@@ -32,18 +32,6 @@ class VendorTest(StepCase):
         self.assertEqual(self.called(), ["uv self update", "uv --version"])
         self.assertEqual(self.requests(), [])
 
-    def test_direnv_is_told_where_to_go(self) -> None:
-        self.serve(vendor.DIRENV_URL, installs("direnv"))
-        self.assertTrue(self.run_step(STEPS["install_direnv"]))
-        self.assertEqual(self.said(), "[install] Installing direnv\n")
-        self.assertEqual(self.called(), [f"direnv-installer  bin_path={self.home}/.local/bin"])
-
-    def test_a_truncated_direnv_is_reinstalled(self) -> None:
-        self.fake("direnv", "#!/bin/sh\nexit 126\n")
-        self.serve(vendor.DIRENV_URL, installs("direnv"))
-        self.assertTrue(self.run_step(STEPS["install_direnv"]))
-        self.assertIn("[install] Installing direnv\n", self.said())
-
     def test_claude_code(self) -> None:
         self.serve(vendor.CLAUDE_URL, installs("claude"))
         self.assertTrue(self.run_step(STEPS["install_claude_code"]))

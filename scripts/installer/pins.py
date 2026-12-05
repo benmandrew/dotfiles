@@ -33,6 +33,7 @@ UPSTREAM = {
     "CROSS_VERSION": "cross-rs/cross",
     "DELTA_VERSION": "dandavison/delta",
     "DIFFTASTIC_VERSION": "Wilfred/difftastic",
+    "DIRENV_VERSION": "direnv/direnv",
     "ELAN_VERSION": "leanprover/elan",
     "EZA_VERSION": "eza-community/eza",
     "FD_VERSION": "sharkdp/fd",

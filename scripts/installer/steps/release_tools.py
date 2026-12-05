@@ -1,10 +1,11 @@
-"""Tools installed from a GitHub release: gitleaks, glow, ripgrep-all, moor, treehouse."""
+"""Tools installed from a GitHub release: gitleaks, glow, ripgrep-all, moor, treehouse,
+direnv."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .. import brew, pins, release, tools
+from .. import brew, github, pins, release, tools
 from ..runner import Step, StepContext, StepFailed
 
 
@@ -191,8 +192,44 @@ def install_treehouse(context: StepContext) -> None:
     tools.require_runs(context, target)
 
 
+def install_direnv(context: StepContext) -> None:
+    """direnv's release binary, on both platforms.
+
+    Not direnv.net/install.sh, which asks GitHub's API for the newest release
+    with no token: a shared CI runner's address had spent the anonymous limit,
+    and the script failed with a bare 403. The release publishes no checksum
+    manifest, so the digest GitHub records stands in.
+    """
+    # Run it rather than find it: install.sh, which older machines ran, curled
+    # straight over the existing binary, so an interrupted upgrade left a
+    # truncated executable.
+    current = ""
+    if context.which("direnv") is not None:
+        current = (context.capture(["direnv", "--version"], quiet=True) or "").strip()
+    if current and not context.upgrade:
+        context.log("direnv already installed; skipping")
+        return
+
+    tag = pins.pinned_tag(context, "DIRENV_VERSION")
+    if current == tag.removeprefix("v"):
+        context.log(f"direnv {current} already at latest; skipping")
+        return
+    context.log("Upgrading direnv" if current else "Installing direnv")
+
+    host = context.host
+    if host.system not in _GO_OS or host.machine not in _GO_ARCH:
+        raise StepFailed(f"No direnv release for {host.system} {host.machine}")
+    asset = f"direnv.{_GO_OS[host.system]}-{_GO_ARCH[host.machine]}"
+    binary = context.tmpdir() / asset
+    github.download_verified(context, pins.repository("DIRENV_VERSION"), tag, asset, binary)
+    target = tools.install_binary(context, binary, "direnv")
+    tools.note_shadowed(context, "direnv", target)
+    tools.require_runs(context, target)
+
+
 STEPS = (
     *(tool.step() for tool in TOOLS),
     Step("install_moor", install_moor),
     Step("install_treehouse", install_treehouse),
+    Step("install_direnv", install_direnv),
 )

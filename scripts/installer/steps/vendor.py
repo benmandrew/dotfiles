@@ -1,5 +1,4 @@
-"""Tools whose vendor ships an install script: uv, direnv, Claude Code and
-Tailscale.
+"""Tools whose vendor ships an install script: uv, Claude Code and Tailscale.
 
 Each script is downloaded and run from disk (see tools.run_downloaded).
 """
@@ -12,7 +11,6 @@ from .. import brew, tools
 from ..runner import Step, StepContext, StepFailed
 
 UV_URL = "https://astral.sh/uv/install.sh"
-DIRENV_URL = "https://direnv.net/install.sh"
 CLAUDE_URL = "https://claude.ai/install.sh"
 TAILSCALE_URL = "https://tailscale.com/install.sh"
 
@@ -32,19 +30,6 @@ def install_uv(context: StepContext) -> None:
     local_bin = tools.local_bin(context)
     context.env["PATH"] = f"{local_bin}{os.pathsep}{context.env.get('PATH', '')}"
     tools.require_runs(context, local_bin / "uv")
-
-
-def install_direnv(context: StepContext) -> None:
-    # Run it rather than find it: direnv's install.sh curls straight over the
-    # existing binary, so an interrupted upgrade leaves a truncated executable.
-    if not tools.announce(context, "direnv", context.succeeds(["direnv", "--version"])):
-        return
-    local_bin = tools.local_bin(context)
-    tools.run_downloaded(
-        context, DIRENV_URL, ["bash"], env={**context.env, "bin_path": str(local_bin)}
-    )
-    tools.note_shadowed(context, "direnv", local_bin / "direnv")
-    tools.require_runs(context, local_bin / "direnv")
 
 
 def install_claude_code(context: StepContext) -> None:
@@ -99,7 +84,6 @@ def install_tailscale(context: StepContext) -> None:
 
 STEPS = (
     Step("install_uv", install_uv),
-    Step("install_direnv", install_direnv),
     Step("install_claude_code", install_claude_code),
     Step("install_tailscale", install_tailscale),
 )
