@@ -55,8 +55,12 @@ echo "$url" >>"$FAKE_WEB/requests"
 file="$FAKE_WEB/${url#https://}"
 if [ ! -f "$file" ]; then
     if [ -n "$headers" ] && [ -f "$file.headers" ]; then cp "$file.headers" "$headers"; fi
-    echo "curl: (22) The requested URL returned error" >&2
-    exit 22
+    # An error body, as --fail-with-body keeps it.
+    if [ -n "$out" ] && [ -f "$file.body" ]; then cp "$file.body" "$out"; fi
+    code=22
+    if [ -f "$file.exit" ]; then code=$(cat "$file.exit"); fi
+    echo "curl: ($code) The requested URL returned error" >&2
+    exit "$code"
 fi
 if [ -n "$headers" ]; then printf 'HTTP/2 200\\r\\n\\r\\n' >"$headers"; fi
 if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi

@@ -77,7 +77,8 @@ class PinnedTagTest(StepCase):
         self.assertTrue(by_name["GLOW_VERSION"].endswith("-> v99.0.0"))
         self.assertTrue(
             by_name["MOOR_VERSION"].endswith(
-                "(upstream unreachable: GitHub API request failed for walles/moor (no response))"
+                "(upstream unreachable: GitHub API request failed for walles/moor"
+                " (no response; curl exit 22))"
             )
         )
         self.assertTrue(by_name["GO_VERSION"].endswith("-> go9.9.9"))

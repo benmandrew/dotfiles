@@ -30,6 +30,10 @@ _OPTIONS = (
     "120",
 )
 CURL = ("curl", "-fsSL", *_OPTIONS)
+# For an API call, whose error body says why it failed: --fail-with-body still
+# exits 22 on an HTTP error but keeps the body that -f throws away. It needs
+# curl 7.76; jammy ships 7.81.
+CURL_KEEP_BODY = ("curl", "--fail-with-body", "-sSL", *_OPTIONS)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
