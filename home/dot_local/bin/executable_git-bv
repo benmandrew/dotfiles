@@ -16,9 +16,10 @@
 
 format='%(HEAD) %(color:yellow)%(refname:short)%(color:reset) - %(color:red)%(objectname:short)%(color:reset) - %(contents:subject) - %(color:blue)%(authorname)%(color:reset) (%(color:green)%(committerdate:relative)%(color:reset))'
 
-# Pull --all out of the arguments wherever it appears and pass the rest through
-# to for-each-ref, so `git bv --all --count=10` works in either order. The
-# rotate idiom rebuilds the positional parameters, POSIX sh having no arrays.
+# Pull --all and --refs out of the arguments wherever they appear and pass the
+# rest through to for-each-ref, so `git bv --all --count=10` works in either
+# order. The rotate idiom rebuilds the positional parameters, POSIX sh having no
+# arrays.
 all=0
 refs=0
 argc=$#

@@ -50,7 +50,9 @@ while [ "$pid" -gt 1 ] && [ "$hops" -lt 8 ]; do
         claude_pid=$pid
         break
     fi
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    # ps pads the pid on the left; strip it without forking tr.
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null)
+    pid=${pid##* }
     case $pid in
         '' | *[!0-9]*) break ;;
     esac
@@ -61,10 +63,10 @@ done
 mkdir -p "$titles" || exit 1
 
 # Drop overrides whose session has exited: nothing else prunes them, and a pid
-# the kernel reuses would inherit a stale title. The readers join on a live
-# session so they never show one, making this hygiene rather than correctness.
-# Both writers here name their temporary file with a leading dot, which sh's
-# glob does not match.
+# the kernel reuses would inherit a stale title. claude-pane-session joins on a
+# live session so it never shows one, making this hygiene rather than
+# correctness. The write below names its temporary file with a leading dot,
+# which sh's glob does not match.
 for stale in "$titles"/*; do
     [ -f "$stale" ] || continue
     have_session "${stale##*/}" || rm -f "$stale"
@@ -76,9 +78,9 @@ if [ "$1" = --clear ]; then
 fi
 
 title=$1
-# One word, because the tab bar is narrow and both readers take the file as a
-# single line. Excluding the tab character in particular keeps the title from
-# splitting the TSV row claude-pane-session builds out of it.
+# One word, because the tab bar is narrow and claude-pane-session takes the file
+# as a single line. Excluding the tab character in particular keeps the title
+# from splitting the TSV row claude-pane-session builds out of it.
 case $title in
     '' | *[!A-Za-z0-9._-]*) die "title must be one word of [A-Za-z0-9._-]" ;;
 esac

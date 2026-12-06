@@ -45,6 +45,7 @@ Usage: recolour-icons --stops C1,C2[,...] [--tile-fill C] [--tile-edge C]
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import re
 import shutil
@@ -66,7 +67,8 @@ ICON_KEY = re.compile(r"Icon(\[[^]]+\])?")
 LEGACY = DATA_HOME / "icons/recoloured"
 
 
-def data_dirs() -> list[Path]:
+@functools.cache
+def data_dirs() -> tuple[Path, ...]:
     # A shell outside the desktop session may lack the snap and Flatpak
     # entries in XDG_DATA_DIRS, so add them whatever the variable says.
     dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
@@ -80,7 +82,7 @@ def data_dirs() -> list[Path]:
     for d in found:
         if d not in seen:
             seen.append(d)
-    return seen
+    return tuple(seen)
 
 
 def find_desktop(name: str) -> Path | None:
@@ -95,21 +97,28 @@ def icon_bases() -> list[Path]:
     return [DATA_HOME / "icons", HOME / ".icons"] + [d / "icons" for d in data_dirs()]
 
 
-def theme_chain() -> list[str]:
-    """The current icon theme, then what it inherits, ending at hicolor."""
+ICON_THEME_KEY = ["org.gnome.desktop.interface", "icon-theme"]
+
+
+def icon_theme() -> str:
+    """The current icon theme's name, or "" if gsettings cannot say."""
     try:
-        out = (
-            subprocess.run(
-                ["gsettings", "get", "org.gnome.desktop.interface", "icon-theme"],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            .stdout.strip()
-            .strip("'")
+        result = subprocess.run(
+            ["gsettings", "get", *ICON_THEME_KEY], capture_output=True, text=True, check=True
         )
     except (OSError, subprocess.CalledProcessError):
-        out = ""
+        return ""
+    return result.stdout.strip().strip("'")
+
+
+@functools.cache
+def theme_chain() -> tuple[str, ...]:
+    """The current icon theme, then what it inherits, ending at hicolor.
+
+    Cached, since find_icon asks once per app. reload_icon_theme reads the
+    theme through icon_theme(), so it never sees a stale answer.
+    """
+    out = icon_theme()
     chain: list[str] = []
     pending = [out] if out else []
     while pending:
@@ -126,7 +135,7 @@ def theme_chain() -> list[str]:
                 break
     if "hicolor" not in chain:
         chain.append("hicolor")
-    return chain
+    return tuple(chain)
 
 
 def _size(rel: Path) -> int:
@@ -317,10 +326,6 @@ def write_desktop(source: Path, target: Path, icon: str, extra: str) -> None:
         lines.append(line)
         if line.strip() == "[Desktop Entry]":
             lines.append(MARKER)
-    for line in lines:
-        key, eq, value = line.partition("=")
-        if eq and ICON_KEY.fullmatch(key.strip()):
-            check_icon(value.strip())
     # Same directory, so the rename is atomic; a .tmp name is not a .desktop
     # file, so GLib ignores it if this is interrupted.
     partial = target.with_name(f".{target.name}.tmp")
@@ -350,7 +355,6 @@ def main() -> int:
     if args.remove_all:
         if args.apps:
             parser.error("--remove-all takes no apps")
-        args.apps = []
     elif not args.stops:
         parser.error("--stops is required")
 
@@ -431,16 +435,11 @@ def reload_icon_theme() -> None:
         return
     if not shutil.which("gsettings"):
         return
-    key = ["org.gnome.desktop.interface", "icon-theme"]
-    current = (
-        subprocess.run(["gsettings", "get", *key], capture_output=True, text=True, check=False)
-        .stdout.strip()
-        .strip("'")
-    )
+    current = icon_theme()
     if not current or current == "hicolor":
         return
-    subprocess.run(["gsettings", "set", *key, "hicolor"], check=False)
-    subprocess.run(["gsettings", "set", *key, current], check=False)
+    subprocess.run(["gsettings", "set", *ICON_THEME_KEY, "hicolor"], check=False)
+    subprocess.run(["gsettings", "set", *ICON_THEME_KEY, current], check=False)
 
 
 if __name__ == "__main__":
