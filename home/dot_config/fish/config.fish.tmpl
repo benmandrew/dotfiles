@@ -389,18 +389,17 @@ functions --erase _source_cached_init
 # TERM_PROGRAM, so a pane's own shells do not nest. tmux replaces the shell, so
 # closing the last window or detaching closes the Ghostty window or ends the
 # SSH login. Without tmux the shell stays, or it would exit at once.
-function _tmux_attach_main
-    command -q tmux; or return
-    if test (uname) = Linux
+if not set -q TMUX; and not set -q SSH_TMUX_DISABLE; and command -q tmux
+    and begin
+        if set -q SSH_CONNECTION
+            not string match --quiet --regex '^(scp|rsync)' -- "$SSH_ORIGINAL_COMMAND"
+        else
+            test "$TERM_PROGRAM" = ghostty
+        end
+    end
+    if test $os = Linux
         tmux has-session -t main 2>/dev/null
         or systemctl --user start tmux.service 2>/dev/null
     end
     exec tmux new-session -A -s main
-end
-if not set -q TMUX; and not set -q SSH_TMUX_DISABLE
-    if not set -q SSH_CONNECTION; and test "$TERM_PROGRAM" = ghostty
-        _tmux_attach_main
-    else if set -q SSH_CONNECTION; and not string match --quiet --regex '^(scp|rsync)' -- "$SSH_ORIGINAL_COMMAND"
-        _tmux_attach_main
-    end
 end
