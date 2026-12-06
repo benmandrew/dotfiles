@@ -13,7 +13,7 @@ return {
                 version = "LuaJIT",
             },
             diagnostics = {
-                globals = { "love", "require" },
+                globals = { "love" },
             },
             workspace = {
                 checkThirdParty = false,

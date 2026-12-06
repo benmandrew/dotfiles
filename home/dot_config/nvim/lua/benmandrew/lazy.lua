@@ -14,8 +14,15 @@ end
 
 vim.opt.rtp:prepend(lazypath)
 
--- Every spec loads on a key, a command or an event. An after/plugin/ file would
--- require() the plugin during startup and defeat all of it.
+-- Every spec but the colourscheme and treesitter loads on a key, a command or an
+-- event. An after/plugin/ file would require() the plugin during startup and
+-- defeat that.
+local function picker(name)
+    return function()
+        require("telescope.builtin")[name]()
+    end
+end
+
 require("lazy").setup({
     {
         "nvim-telescope/telescope.nvim",
@@ -34,12 +41,7 @@ require("lazy").setup({
             },
         },
         keys = {
-            {
-                "<leader>pf",
-                function()
-                    require("telescope.builtin").find_files()
-                end,
-            },
+            { "<leader>pf", picker("find_files") },
             {
                 -- git_files only errors outside a repository, so fall back to
                 -- find_files there. vim.fs.root walks up for .git without a fork,
@@ -54,24 +56,9 @@ require("lazy").setup({
                     end
                 end,
             },
-            {
-                "<leader>pg",
-                function()
-                    require("telescope.builtin").live_grep()
-                end,
-            },
-            {
-                "<leader>pb",
-                function()
-                    require("telescope.builtin").buffers()
-                end,
-            },
-            {
-                "<leader>pr",
-                function()
-                    require("telescope.builtin").resume()
-                end,
-            },
+            { "<leader>pg", picker("live_grep") },
+            { "<leader>pb", picker("buffers") },
+            { "<leader>pr", picker("resume") },
             {
                 "<leader>ps",
                 function()
@@ -100,7 +87,6 @@ require("lazy").setup({
         build = ":TSUpdate",
         config = function()
             require("nvim-treesitter.configs").setup({
-                -- A list of parser names, or "all" (the five listed parsers should always be installed)
                 ensure_installed = {
                     "ocaml",
                     "javascript",
@@ -112,23 +98,8 @@ require("lazy").setup({
                     "vimdoc",
                     "query",
                 },
-
-                -- Install parsers synchronously (only applied to `ensure_installed`)
-                sync_install = false,
-
-                -- Automatically install missing parsers when entering buffer
-                -- Recommendation: set to false if you don't have `tree-sitter` CLI installed locally
-                auto_install = true,
-
-                highlight = {
-                    enable = true,
-
-                    -- Setting this to true will run `:h syntax` and tree-sitter at the same time.
-                    -- Set this to `true` if you depend on 'syntax' being enabled (like for indentation).
-                    -- Using this option may slow down your editor, and you may see some duplicate highlights.
-                    -- Instead of true it can also be a list of languages
-                    additional_vim_regex_highlighting = false,
-                },
+                auto_install = true, -- Install a missing parser on entering its buffer.
+                highlight = { enable = true },
             })
         end,
     },
@@ -172,11 +143,9 @@ require("lazy").setup({
                         vim.diagnostic.jump({ count = 1, float = true })
                     end, opts)
 
-                    -- Neovim 0.12's own completion, in place of nvim-cmp. The menu
-                    -- itself comes from 'autocomplete' plus the "o" flag in 'complete'
-                    -- (see benmandrew/init.lua); this call is what makes accepting an
-                    -- item run the server's snippet expansion and additional text
-                    -- edits. No autotrigger: 'autocomplete' already asks the server on
+                    -- The menu comes from 'autocomplete' (see benmandrew/init.lua);
+                    -- this call makes accepting an item run the server's snippet
+                    -- expansion and additional text edits. No autotrigger: 'autocomplete' already asks the server on
                     -- every keystroke, so the trigger characters only duplicate the
                     -- request and the menu flickers back to an unfiltered list between
                     -- the two. Confirmed by driving nvim over a pseudo-terminal.
@@ -339,14 +308,11 @@ require("lazy").setup({
     {
         "folke/which-key.nvim",
         event = "VeryLazy",
-        config = function()
-            local wk = require("which-key")
-            wk.setup({})
-
-            -- Labels for existing binds so the popup reads in plain English. Press a prefix
-            -- (e.g. <leader>, then pause) to see these as a menu. Registered here rather
-            -- than as keymap descs so the LSP entries appear before a server attaches.
-            wk.add({
+        -- Labels for existing binds so the popup reads in plain English. Press a prefix
+        -- (e.g. <leader>, then pause) to see these as a menu. Registered here rather
+        -- than as keymap descs so the LSP entries appear before a server attaches.
+        opts = {
+            spec = {
                 -- Project / find (Telescope)
                 { "<leader>p", group = "project" },
                 { "<leader>pf", desc = "Find files" },
@@ -407,7 +373,7 @@ require("lazy").setup({
                 { "[c", desc = "Previous git hunk" },
                 { "]d", desc = "Next diagnostic" },
                 { "[d", desc = "Previous diagnostic" },
-            })
-        end,
+            },
+        },
     },
 })

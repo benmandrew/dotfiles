@@ -1,11 +1,7 @@
--- local global = vim.g
 local o = vim.opt
 
 o.number = true -- Print the line number in front of each line
 o.relativenumber = true -- Show the line number relative to the line with the cursor in front of each line.
-o.autoindent = true -- Copy indent from current line when starting a new line.
-o.encoding = "UTF-8" -- Sets the character encoding used inside Vim.
-o.ruler = true -- Show the line and column number of the cursor position, separated by a comma.
 o.mouse = "a" -- Enable the use of the mouse. "a" you can use on all modes
 o.title = true -- When on, the title of the window will be set to the value of 'titlestring'
 o.clipboard = "unnamedplus" -- Yank/delete go to the system clipboard (pbcopy on macOS,
@@ -35,9 +31,8 @@ o.cursorline = true
 -- the menu as you type, drawing on the sources in 'complete'; the "o" flag is the
 -- one that reaches the language server, through the 'omnifunc' the LSP client
 -- installs. Without it the menu offers buffer words alone. The caps keep any one
--- source from filling the menu. vim.lsp.completion.enable() in the LspAttach
--- autocmd (see lazy.lua) is what makes accepting an item apply the server's
--- snippet expansion and additional edits.
+-- source from filling the menu. See the LspAttach autocmd in lazy.lua for how
+-- an accepted item applies the server's edits.
 o.autocomplete = true
 o.complete = { ".^5", "w^5", "b^5", "u^5", "o" }
 o.completeopt = { "menu", "menuone", "noselect", "popup", "fuzzy" }
