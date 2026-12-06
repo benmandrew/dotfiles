@@ -66,9 +66,9 @@ handle() {
 # FIFO at end of input would detach every new attach at once.
 fifo=$lock/in
 mkfifo "$fifo" || exit 1
-self=$$
 {
-    while kill -0 "$self" 2>/dev/null && tmux -S "$socket" has-session 2>/dev/null; do
+    # $$ is this shell's pid, even in the subshell.
+    while kill -0 "$$" 2>/dev/null && tmux -S "$socket" has-session 2>/dev/null; do
         tmux -S "$socket" -C attach -f no-output,ignore-size,read-only
         sleep 1
     done

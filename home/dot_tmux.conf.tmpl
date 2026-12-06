@@ -83,20 +83,22 @@ set -sg escape-time 0
 # costs 37 ms per keypress for its ps and jq, plus a shell and a tmux client
 # round trip around it. *sh also takes ssh, whose answer is the local path
 # either way.
-bind v if -F '#{m:*sh,#{pane_current_command}}' {
+{{- $isShell := `#{m:*sh,#{pane_current_command}}` }}
+{{- $claudeCwd := `"$(~/.local/bin/claude-pane-session cwd "#{pane_pid}" "#{pane_current_path}")"` }}
+bind v if -F '{{ $isShell }}' {
     split-window -h -c '#{pane_current_path}'
 } {
-    run-shell -b 'tmux split-window -h -t "#{pane_id}" -c "$(~/.local/bin/claude-pane-session cwd "#{pane_pid}" "#{pane_current_path}")"'
+    run-shell -b 'tmux split-window -h -t "#{pane_id}" -c {{ $claudeCwd }}'
 }
-bind s if -F '#{m:*sh,#{pane_current_command}}' {
+bind s if -F '{{ $isShell }}' {
     split-window -v -c '#{pane_current_path}'
 } {
-    run-shell -b 'tmux split-window -v -t "#{pane_id}" -c "$(~/.local/bin/claude-pane-session cwd "#{pane_pid}" "#{pane_current_path}")"'
+    run-shell -b 'tmux split-window -v -t "#{pane_id}" -c {{ $claudeCwd }}'
 }
-bind c if -F '#{m:*sh,#{pane_current_command}}' {
+bind c if -F '{{ $isShell }}' {
     new-window -c '#{pane_current_path}'
 } {
-    run-shell -b 'tmux new-window -c "$(~/.local/bin/claude-pane-session cwd "#{pane_pid}" "#{pane_current_path}")"'
+    run-shell -b 'tmux new-window -c {{ $claudeCwd }}'
 }
 bind h select-pane -L
 bind j select-pane -D
@@ -136,10 +138,11 @@ set -g default-terminal "tmux-256color"
 # tmux has no hook after respawn-pane, so a respawned pane stays with the
 # server. Without a user manager to talk to, such as in a container, panes stay
 # put.
+{{- $paneScope := `run-shell -b "~/.local/bin/tmux-pane-scope pane #{pane_pid}"` }}
 if-shell 'systemctl --user show-environment >/dev/null 2>&1' {
-    set-hook -g after-new-session[50] 'run-shell -b "~/.local/bin/tmux-pane-scope pane #{pane_pid}"'
-    set-hook -g after-new-window[50] 'run-shell -b "~/.local/bin/tmux-pane-scope pane #{pane_pid}"'
-    set-hook -g after-split-window[50] 'run-shell -b "~/.local/bin/tmux-pane-scope pane #{pane_pid}"'
+    set-hook -g after-new-session[50] '{{ $paneScope }}'
+    set-hook -g after-new-window[50] '{{ $paneScope }}'
+    set-hook -g after-split-window[50] '{{ $paneScope }}'
 }
 {{- end }}
 
@@ -174,21 +177,22 @@ set -g window-status-current-style bg=#c75a22,fg=#141414,bold
 # claude session in it produces no bar, leaving the index against the name as
 # before. Both styles have to hand the name its own colours back afterwards,
 # since window-status-style is what they overrode to get here.
-set -g window-status-format ' #[fg=#{?#{E:@cmd-mode},#ac9166,#464444},nobold]#I #(~/.local/bin/claude-pane-session status "#{pane_pid}")#[fg=#{?#{E:@cmd-mode},#ebc587,#c9c9c9},nobold]#{=24:#(~/.local/bin/claude-pane-session name "#{pane_pid}" "#{window_name}")} '
-set -g window-status-current-format ' #[fg=#6d371b,nobold]#I #(~/.local/bin/claude-pane-session status-current "#{pane_pid}")#[fg=#141414,bold]#{=24:#(~/.local/bin/claude-pane-session name "#{pane_pid}" "#{window_name}")} '
+{{- $claudeName := `#{=24:#(~/.local/bin/claude-pane-session name "#{pane_pid}" "#{window_name}")}` }}
+set -g window-status-format ' #[fg=#{?#{E:@cmd-mode},#ac9166,#464444},nobold]#I #(~/.local/bin/claude-pane-session status "#{pane_pid}")#[fg=#{?#{E:@cmd-mode},#ebc587,#c9c9c9},nobold]{{ $claudeName }} '
+set -g window-status-current-format ' #[fg=#6d371b,nobold]#I #(~/.local/bin/claude-pane-session status-current "#{pane_pid}")#[fg=#141414,bold]{{ $claudeName }} '
 set -g window-status-separator ""
 # Named by directory, so the name says where the window is working.
 set -g automatic-rename-format '#{b:pane_current_path}'
 # The terminal title is the current window's name, worked out as above.
 set -g set-titles on
-set -g set-titles-string '#{=24:#(~/.local/bin/claude-pane-session name "#{pane_pid}" "#{window_name}")}'
+set -g set-titles-string '{{ $claudeName }}'
 
 # Pane borders: active uses Hacktober orange, as the current window chip does.
 # In command mode every border turns yellow, the active one brighter. tmux
 # expands the style as a format for each client, so a second client attached in
 # text mode keeps its own borders.
-set -g pane-active-border-style '#{?#{==:#{client_key_table},cmd},fg=#ebc587,fg=#c75a22}'
-set -g pane-border-style '#{?#{==:#{client_key_table},cmd},fg=#ac9166,fg=#464444}'
+set -g pane-active-border-style '#{?#{E:@cmd-mode},fg=#ebc587,fg=#c75a22}'
+set -g pane-border-style '#{?#{E:@cmd-mode},fg=#ac9166,fg=#464444}'
 
 set -g status-position top
 # Single writer for the session cache the per-window name lookups read. tmux
@@ -225,9 +229,10 @@ set -g status-right "#[bg=#{?#{E:@cmd-mode},#3d3424,#191918},fg=#{?#{E:@cmd-mode
 # not always fire. #{P:} hands over every pane of the window, since typing in a
 # split beside claude still means the window has been seen. The script returns
 # after a glob when no flag is set, which is nearly always.
-set-hook -g pane-focus-in 'run-shell -b "~/.local/bin/claude-pane-session clear-bell #{P:#{pane_pid} }"'
-set-hook -g after-select-window 'run-shell -b "~/.local/bin/claude-pane-session clear-bell #{P:#{pane_pid} }"'
-set-hook -g client-session-changed 'run-shell -b "~/.local/bin/claude-pane-session clear-bell #{P:#{pane_pid} }"'
+{{- $clearBell := `run-shell -b "~/.local/bin/claude-pane-session clear-bell #{P:#{pane_pid} }"` }}
+set-hook -g pane-focus-in '{{ $clearBell }}'
+set-hook -g after-select-window '{{ $clearBell }}'
+set-hook -g client-session-changed '{{ $clearBell }}'
 
 # Do nothing on bell
 set -g visual-activity off
@@ -248,7 +253,7 @@ bind -T copy-mode-emacs C-WheelDownPane send-keys -X halfpage-down
 # Use vim keybindings in copy mode
 setw -g mode-keys vi
 
-# Clipboard integration (OS-specific)
+# Clipboard integration
 bind-key -T copy-mode-vi v send-keys -X begin-selection
 
 # One copy command on both platforms: copy.sh chooses the clipboard tool by
@@ -373,7 +378,7 @@ bind-key -T mouse-copied {{ $k }} if -F '#{pane_in_mode}' 'send-keys -X cancel' 
 # rather than to the smallest attached to the session, which matters when a phone
 # or a second terminal is attached to the same session and not watching this
 # window. status-keys emacs is for the command prompt only; copy mode stays vi
-# (mode-keys below).
+# (mode-keys above).
 set -g history-limit 50000
 setw -g aggressive-resize on
 set -g display-time 4000
@@ -393,7 +398,8 @@ set -g @plugin 'tmux-plugins/tmux-resurrect'
 set -g @resurrect-capture-pane-contents 'on'
 set -g @resurrect-strategy-nvim 'session'
 # Pinned, since the session-closed hook below deletes the last link by path.
-set -g @resurrect-dir '~/.local/share/tmux/resurrect'
+{{- $resurrectDir := `~/.local/share/tmux/resurrect` }}
+set -g @resurrect-dir '{{ $resurrectDir }}'
 if-shell '[ -f ~/.tmux/plugins/tpm/tpm ]' "run '~/.tmux/plugins/tpm/tpm'"
 
 # Command mode's key table, built here because tpm has now bound its keys into
@@ -448,9 +454,10 @@ bind -T pass Escape send-keys Escape
 # server (tmux -L audit) neither restores the saved layout into itself nor
 # saves its own over it. The restore runs with ~/.config/tmux/quiet first on
 # PATH, whose tmux drops resurrect's spinner and its "restore complete" banner.
+{{- $resurrectSave := `[ -x ~/.tmux/plugins/tmux-resurrect/scripts/save.sh ] && ~/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet` }}
 if -F '#{m:*/default,#{socket_path}}' {
-    set-hook -g client-detached 'run-shell -b "[ -x ~/.tmux/plugins/tmux-resurrect/scripts/save.sh ] && ~/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet"'
-    set-hook -g session-closed 'if -F "#{server_sessions}" "run-shell -b \"[ -x ~/.tmux/plugins/tmux-resurrect/scripts/save.sh ] && ~/.tmux/plugins/tmux-resurrect/scripts/save.sh quiet\"" "run-shell \"rm -f ~/.local/share/tmux/resurrect/last\""'
+    set-hook -g client-detached 'run-shell -b "{{ $resurrectSave }}"'
+    set-hook -g session-closed 'if -F "#{server_sessions}" "run-shell -b \"{{ $resurrectSave }}\"" "run-shell \"rm -f {{ $resurrectDir }}/last\""'
     if -F '#{@resurrect-restored}' '' {
         set -g @resurrect-restored 1
         if-shell '[ -x ~/.tmux/plugins/tmux-resurrect/scripts/restore.sh ] && [ $(($(date +%s) - #{start_time})) -lt 10 ]' {

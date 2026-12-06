@@ -40,5 +40,5 @@ fi
 # recently, and that can be unbox-watch.sh's control client, which has no
 # terminal to send the clipboard to.
 client=$(tmux list-clients -F '#{client_activity} #{client_control_mode} #{client_name}' 2>/dev/null |
-    sort -rn | awk '$2 == 0 { print $3; exit }')
+    awk '$2 == 0 && (name == "" || $1 > max) { max = $1; name = $3 } END { print name }')
 printf '%s' "$buf" | tmux load-buffer -w ${client:+-t "$client"} - 2>/dev/null

@@ -2,11 +2,11 @@
 
 set -euo pipefail
 
-# Re-run this script whenever the tmux config template changes.
-# chezmoi decides whether to re-run a run_onchange_ script by hashing the
-# script's own rendered content, so these hash comments must stay present
-# and up to date — changing either included file changes this file's body,
-# which is what actually triggers the re-run.
+# Re-run this script whenever the tmux config template, cmd-table.sh or the
+# fish config template changes. chezmoi decides whether to re-run a
+# run_onchange_ script by hashing the script's own rendered content, so these
+# hash comments must stay present and up to date — changing any included file
+# changes this file's body, which is what actually triggers the re-run.
 # tmux-conf-hash: {{ include "dot_tmux.conf.tmpl" | sha256sum }}
 # cmd-table-hash: {{ include "dot_config/tmux/executable_cmd-table.sh" | sha256sum }}
 # fish-conf-hash: {{ include "dot_config/fish/config.fish.tmpl" | sha256sum }}
@@ -21,6 +21,9 @@ fi
 
 if tmux ls >/dev/null 2>&1; then
     tmux source-file "${HOME}/.tmux.conf"
+
+    rc="${HOME}/.config/fish/config.fish"
+    [[ -f "${rc}" ]] || exit 0
 
     # tmux has no way to re-source a running pane's rc file directly, so
     # simulate typing the command into each shell pane instead.
@@ -37,13 +40,7 @@ if tmux ls >/dev/null 2>&1; then
     # and nothing is sent, which is the wanted behaviour rather than something
     # to propagate.
     while read -r pane_id pane_in_mode pane_command; do
-        case "${pane_command}" in
-            fish) rc="${HOME}/.config/fish/config.fish" ;;
-            *) continue ;;
-        esac
-        if [[ ! -f "${rc}" ]]; then
-            continue
-        fi
+        [[ "${pane_command}" == fish ]] || continue
         if [[ "${pane_in_mode}" == "1" ]]; then
             tmux send-keys -t "${pane_id}" -X cancel
         fi

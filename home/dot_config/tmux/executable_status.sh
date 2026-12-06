@@ -15,7 +15,7 @@ set -u
 
 # Written by codepoint so an editor or a terminal without the font cannot mangle
 # them: nf-md-memory (U+F035B), nf-md-expansion-card-variant (U+F0FB2) and
-# nf-md-clock (U+F0954), the three already used in dot_tmux.conf.
+# nf-md-clock (U+F0954).
 ICON_CPU=$(printf '\363\260\215\233')
 ICON_RAM=$(printf '\363\260\276\262')
 ICON_UPTIME=$(printf '\363\260\245\224')
