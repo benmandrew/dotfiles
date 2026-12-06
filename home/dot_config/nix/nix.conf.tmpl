@@ -7,7 +7,6 @@ max-free = 30G
 {{- if eq .chezmoi.os "linux" }}
 auto-optimise-store = true
 {{- end }}
-keep-outputs = false
 keep-derivations = false
 builders-use-substitutes = true
 extra-substituters = https://nix-community.cachix.org

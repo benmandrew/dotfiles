@@ -10,7 +10,4 @@ Library/Application Support/Code/User/settings.json
 .local/bin/tmux-pane-scope
 .local/libexec/claude-capped
 {{ end }}
-.config/nvim/CLAUDE.md
-.config/doom/CLAUDE.md
-.config/fish/CLAUDE.md
-.config/obsidian/CLAUDE.md
+.config/*/CLAUDE.md

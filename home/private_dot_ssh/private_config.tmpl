@@ -1,25 +1,13 @@
 Host emel
-	HostName emel
 	Port 2222
 	User dev
 
 Host github.com
-	HostName github.com
 	User git
 
 {{ if stat (joinPath .chezmoi.homeDir ".ssh/id_avlab") -}}
-Host av1
-	HostName av1.cs.man.ac.uk
-	IdentityFile ~/.ssh/id_avlab
-	User benandrew
-
-Host av2
-	HostName av2.cs.man.ac.uk
-	IdentityFile ~/.ssh/id_avlab
-	User benandrew
-
-Host av3
-	HostName av3.cs.man.ac.uk
+Host av1 av2 av3
+	HostName %h.cs.man.ac.uk
 	IdentityFile ~/.ssh/id_avlab
 	User benandrew
 

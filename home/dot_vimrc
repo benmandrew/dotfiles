@@ -145,11 +145,3 @@ for tool in s:opam_packages
   endif
 endfor
 " ## end of OPAM user-setup addition for vim / base ## keep this line
-" ## added by OPAM user-setup for vim / ocp-indent ## 35c75e42754e32c7049cb049b559c24b ## you can edit, but keep this line
-" As generated, this line was `source "<hardcoded absolute path>"` — but :source
-" takes a bare filename, so the quote opened a comment and vim raised E471.
-let s:ocp_indent = s:opam_share_dir . "/ocp-indent/vim/indent/ocaml.vim"
-if count(s:opam_available_tools,"ocp-indent") == 0 && filereadable(s:ocp_indent)
-  execute "source " . fnameescape(s:ocp_indent)
-endif
-" ## end of OPAM user-setup addition for vim / ocp-indent ## keep this line

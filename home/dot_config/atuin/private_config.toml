@@ -99,7 +99,7 @@ shells = "all"
 filters = ["global", "host", "directory"]
 
 [tmux]
-## Inline in the pane, matching how fzf's ^R behaves today. A popup would float
+## Inline in the pane, as `style = "compact"` above draws it. A popup would float
 ## over the pane instead; flip this to true to try it.
 enabled = false
 

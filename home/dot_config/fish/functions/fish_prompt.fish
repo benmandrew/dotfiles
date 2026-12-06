@@ -52,11 +52,9 @@ function fish_prompt --description 'Directory and git state, then $'
         test "$head" = '(detached)'; and set head HEAD
         # The upstream's branch, less its remote, or a local branch as it is.
         set -l up (string replace -f -- '# branch.upstream ' '' $st | string replace -r -- '^[^/]+/' '')
-        if test -n "$up"; and test "$up" != "$head"
-            set line $line\e'[35m['$head:$up']'\e'[0m'
-        else
-            set line $line\e'[35m['$head']'\e'[0m'
-        end
+        set -l branch $head
+        test -n "$up"; and test "$up" != "$head"; and set branch $head:$up
+        set line $line\e'[35m['$branch']'\e'[0m'
 
         if test "$head" = HEAD
             set -l oid (string replace -f -- '# branch.oid ' '' $st)
