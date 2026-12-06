@@ -180,6 +180,9 @@ function _osc7_cwd --on-event fish_prompt
 end
 
 bind ctrl-x,ctrl-e edit_command_buffer
+# Up and Down recall only commands that start with the typed text.
+bind up up-or-prefix-search
+bind down down-or-prefix-search
 
 # A function, since alias costs 3 ms of parsing at every start.
 if command -q moor
