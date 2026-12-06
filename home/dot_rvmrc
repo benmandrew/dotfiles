@@ -1,4 +1,0 @@
-# Read by rvm's installer, which otherwise appends PATH and source lines to
-# ~/.profile, ~/.bashrc, ~/.bash_profile, ~/.mkshrc and ~/.zlogin on every
-# `rvm get`.
-export rvm_ignore_dotfiles=yes

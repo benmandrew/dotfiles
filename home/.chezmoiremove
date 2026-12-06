@@ -66,3 +66,7 @@
 .claude-work/settings
 .config/Code/User/settings
 Library/Application Support/Code/User/settings
+
+# rvm is gone: nothing loads it since zsh went, so its installer's opt-out has
+# nothing to guard.
+.rvmrc
