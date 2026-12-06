@@ -1,7 +1,6 @@
-{{- /* zdiff3 landed in git 2.35; the [merge] block below needs the version.
-     Probed with a fixed PATH rather than chezmoi's own, which inside this repo
+{{- /* The [merge] block below needs the local git's version. Probed with a fixed PATH rather than chezmoi's own, which inside this repo
      carries direnv's flake git (2.54) and rendered zdiff3 for a machine whose
-     /usr/bin/git is 22.04's 2.34. The order is the login shell's: Homebrew's
+     /usr/bin/git is older. The order is the login shell's: Homebrew's
      git ahead of Apple's on macOS, and on Linux /usr/bin, where install_git
      puts the git-core PPA's. `|| true` keeps a machine without git rendering,
      with the 0.0.0 fallback. */ -}}
@@ -31,8 +30,8 @@
     # and not only on a merge. `git merge`, `git cherry-pick` and
     # `git checkout -b` all exit 128 with "unknown style 'zdiff3' given for
     # 'merge.conflictstyle'", and `git rebase` exits 1. Ubuntu 22.04 ships
-    # 2.34.1, so the value is resolved against the local git at apply time
-    # and falls back to diff3.
+    # 2.34.1, so the header resolves the value against the local git and
+    # falls back to diff3.
     conflictStyle = {{ if semverCompare ">=2.35.0" $gitVersion }}zdiff3{{ else }}diff3{{ end }}
 [fetch]
     # Not pruneTags: it deletes every local tag the remote lacks, including
@@ -57,17 +56,15 @@
     colorMovedWS = allow-indentation-change
     mnemonicPrefix = true
     renames = copies
+# rv, ll, bv and wt are scripts in ~/.local/bin named git-*, not aliases: git
+# runs any git-* on PATH.
 [alias]
     st = status -s --show-stash
     cm = commit -m
-    # rv is ~/.local/bin/git-rv, not an alias — git runs any git-* on PATH.
     ch = checkout
-    # ll is ~/.local/bin/git-ll, not an alias — git runs any git-* on PATH.
     d = diff
     sv = status -vv
-    # bv is ~/.local/bin/git-bv, not an alias — git runs any git-* on PATH.
     dl = diff HEAD~1 HEAD
-    # wt is ~/.local/bin/git-wt, not an alias — git runs any git-* on PATH.
 [init]
     defaultBranch = main
 # Clones the main worktree's build directories into each new worktree; see the
@@ -93,14 +90,8 @@
     # whose mtime changed. It halved `git status` here, 6.9 ms to 3.6 ms, and
     # fish_prompt runs that on every prompt.
     untrackedCache = true
-    # This key has to sit in [core]. It previously followed the [diff "prose"]
-    # header below, where git read it as diff.prose.pager and ignored it: a
-    # diff driver takes textconv, cachetextconv, binary, command, xfuncname
-    # and wordRegex, and no pager. core.pager was therefore unset and git fell
-    # back to $PAGER (set in config.fish), so `git diff`, `git log -p` and
-    # `git show` rendered through bare moor and never reached delta — which is
-    # why navigate and line-numbers below appeared to do nothing. `git add -p`
-    # was unaffected, since interactive.diffFilter is a top-level key.
+    # This key has to sit in [core]: under [diff "prose"] below, git reads it
+    # as diff.prose.pager and ignores it.
     # --paging=never stops delta spawning its own pager, which would nest
     # a second pager inside moor instead of streaming straight into it.
     # Falling back to cat matters because git runs this pipeline through sh:
@@ -121,7 +112,8 @@
     # textconv off wherever the diff has to stay applicable.
     textconv = {{ .chezmoi.homeDir }}/.local/bin/git-prose-split
 [interactive]
-    diffFilter = delta --color-only
+    # Guarded as core.pager is: without delta, `git add -p` would fail.
+    diffFilter = command -v delta >/dev/null 2>&1 && delta --color-only || cat
 [delta]
     navigate = true
     line-numbers = true
