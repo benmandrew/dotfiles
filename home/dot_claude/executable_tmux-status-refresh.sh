@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Redraw the tmux status line as soon as a claude session changes state, so a
+# Update the tmux window chips as soon as a claude session changes state, so a
 # window's busy/idle bar follows the session without waiting out status-interval.
+# claude-pane-session sets the chips' pane options, and tmux redraws every
+# client when one changes, so there is no refresh-client to run here.
 #
 # Run as the UserPromptSubmit and Stop hooks, with the hook's JSON on stdin, and
 # by idle-notify.sh and claude-tab-title once they have written a bell or a
@@ -31,16 +33,7 @@ input="$(cat 2>/dev/null || true)"
             fi
         fi
     fi
-    # The window chips read the cache status-left rebuilds, and tmux starts all
-    # of a redraw's #() jobs at once, so a chip would race status-left's rebuild
-    # and could read the old state. Rebuild it here first.
     ~/.local/bin/claude-pane-session refresh
-    # -S forces every #() job to run again. A bare refresh-client redraws only
-    # one client, and each attached client has a status line of its own.
-    clients="$(tmux list-clients -F '#{client_name}' 2>/dev/null || true)"
-    while read -r client; do
-        [ -z "$client" ] || tmux refresh-client -S -t "$client" 2>/dev/null
-    done <<<"$clients"
 ) </dev/null >/dev/null 2>&1 &
 
 exit 0
