@@ -66,8 +66,7 @@ switch $os
         set -gx HOMEBREW_BASE /opt/homebrew/opt
         set -gx CC clang
         set -gx CXX clang++
-        fish_add_path --global --path --move ~/.local/bin ~/bin ~/Library/Python/3.10/bin \
-            ~/.cargo/bin (set -q GOPATH; and echo $GOPATH; or echo ~/go)/bin
+        fish_add_path --global --path --move ~/bin ~/Library/Python/3.10/bin
         fish_add_path --global --path --append $HOMEBREW_BASE/openjdk/bin $HOMEBREW_BASE/llvm/bin \
             /Applications/Docker.app/Contents/Resources/bin
         set -gx JAVA_DIR $HOMEBREW_BASE/openjdk
@@ -75,10 +74,11 @@ switch $os
         set -l brew_lib (string replace --regex '/opt$' '' -- $HOMEBREW_BASE)/lib
         contains -- $brew_lib $LIBRARY_PATH; or set -gxa LIBRARY_PATH $brew_lib
     case Linux
-        fish_add_path --global --path --move ~/.local/bin ~/usr/bin ~/.cargo/bin \
-            (set -q GOPATH; and echo $GOPATH; or echo ~/go)/bin /opt/nvim-linux-{x86_64,arm64}/bin
+        fish_add_path --global --path --move ~/usr/bin /opt/nvim-linux-{x86_64,arm64}/bin
         fish_add_path --global --path --append /usr/local/go/bin ~/.dotnet/tools
 end
+fish_add_path --global --path --move ~/.local/bin ~/.cargo/bin \
+    (set -q GOPATH; and echo $GOPATH; or echo ~/go)/bin
 fish_add_path --global --path --append ~/.config/emacs/bin ~/.fzf/bin
 
 set -gx LANG en_GB.UTF-8
