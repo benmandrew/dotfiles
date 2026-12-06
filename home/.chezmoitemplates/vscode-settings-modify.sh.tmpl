@@ -69,7 +69,7 @@ node -e '
 		}
 	}
 	process.stdout.write(out.trim() || "{}");
-' <"$tmpdir/current" >"$tmpdir/clean" 2>/dev/null || printf '{}' >"$tmpdir/clean"
+' <"$tmpdir/current" >"$tmpdir/clean" 2>/dev/null || keep_current "could not strip JSONC comments"
 
 # Recursive merge, managed keys winning. If the existing file is unparseable
 # (hand-mangled, half-written), leave it alone with a warning rather than
