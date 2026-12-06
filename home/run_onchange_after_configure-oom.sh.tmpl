@@ -11,8 +11,10 @@
 # earlyoom covers everything else, with --avoid in place of the preference oomd
 # cannot read.
 #
-# This writes under /etc, so it needs sudo. Without it the script prints the
-# steps and leaves the apply to finish.
+# This writes under /etc, so it needs sudo. Without it, or after any failed
+# step, the script prints the steps and fails the apply: exiting 0 would let
+# chezmoi record the script as done and never run it again. Once the machine is
+# configured, the check below exits before any sudo, so later applies pass.
 set -euo pipefail
 {{- if eq .chezmoi.os "linux" }}
 
@@ -37,36 +39,51 @@ have_oomd=$(current "${oomd_file}")
 have_earlyoom=$(current "${earlyoom_file}")
 if [[ "${have_oomd}" == "${oomd_want}" ]] &&
     [[ "${have_earlyoom}" == "${earlyoom_want}" ]] &&
+    systemctl is-enabled --quiet earlyoom &&
     systemctl is-active --quiet earlyoom; then
     exit 0
 fi
 
+# earlyoom goes first and the oomd drop-in last, so a failure part-way, such as
+# apt-get finding the dpkg lock held, leaves oomd still watching the user tree
+# rather than a machine with neither.
 configure() {
-    sudo mkdir -p "${oomd_file%/*}"
-    printf '%s\n' "${oomd_want}" | sudo tee "${oomd_file}" >/dev/null
-    sudo systemctl daemon-reload
     if ! dpkg-query -W -f='${Status}' earlyoom 2>/dev/null | grep -q 'ok installed'; then
         sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y earlyoom
     fi
     printf '%s\n' "${earlyoom_want}" | sudo tee "${earlyoom_file}" >/dev/null
     sudo systemctl enable --quiet earlyoom
     sudo systemctl restart earlyoom
+    sudo mkdir -p "${oomd_file%/*}"
+    printf '%s\n' "${oomd_want}" | sudo tee "${oomd_file}" >/dev/null
+    sudo systemctl daemon-reload
 }
 
+# configure runs in a subshell as a plain command. Called from an if or beside
+# ||, bash would run it with errexit off, so it would carry on past a failed
+# step and report only the last command's status.
 if [[ -t 0 ]]; then
-    # shellcheck disable=SC2310  # a failure falls through to the manual steps
-    if configure; then
+    set +e
+    (
+        set -e
+        configure
+    )
+    status=$?
+    set -e
+    if [[ "${status}" -eq 0 ]]; then
         exit 0
     fi
 fi
 
 cat >&2 <<MSG
 configure-oom: could not finish. As root:
-  write to ${oomd_file}:
-${oomd_want}
   apt-get install earlyoom
   write to ${earlyoom_file}:
 ${earlyoom_want}
-  systemctl daemon-reload && systemctl enable --now earlyoom && systemctl restart earlyoom
+  systemctl enable earlyoom && systemctl restart earlyoom
+  write to ${oomd_file}:
+${oomd_want}
+  systemctl daemon-reload
 MSG
+exit 1
 {{- end }}
