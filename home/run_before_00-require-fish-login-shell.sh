@@ -16,8 +16,7 @@ set -euo pipefail
 # $SHELL stays stale after chsh until the next login.
 
 user="$(id -un)"
-os="$(uname)"
-if [[ "${os}" == "Darwin" ]]; then
+if [[ "${OSTYPE}" == darwin* ]]; then
     shell="$(dscl . -read "/Users/${user}" UserShell 2>/dev/null)" || true
     shell="${shell#UserShell: }"
 else
@@ -32,7 +31,7 @@ fi
 # install_login_shell skips an account held outside /etc/passwd, such as one in
 # LDAP or SSSD, since chsh cannot change it. Blocking here would block every
 # apply on that machine for good.
-if [[ "${os}" != "Darwin" ]] && ! grep -q "^${user}:" /etc/passwd 2>/dev/null; then
+if [[ "${OSTYPE}" != darwin* ]] && ! grep -q "^${user}:" /etc/passwd 2>/dev/null; then
     exit 0
 fi
 

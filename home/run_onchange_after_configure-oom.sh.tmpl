@@ -20,7 +20,7 @@ if ! command -v apt-get >/dev/null 2>&1; then
     exit 0
 fi
 
-oomd_file="/etc/systemd/system/user@$(id -u).service.d/90-oomd.conf"
+oomd_file="/etc/systemd/system/user@${UID}.service.d/90-oomd.conf"
 oomd_want=$'[Service]\nManagedOOMMemoryPressure=auto'
 
 # The unit splits $EARLYOOM_ARGS on whitespace and drops no quotes, so the
@@ -42,7 +42,7 @@ if [[ "${have_oomd}" == "${oomd_want}" ]] &&
 fi
 
 configure() {
-    sudo mkdir -p "$(dirname "${oomd_file}")"
+    sudo mkdir -p "${oomd_file%/*}"
     printf '%s\n' "${oomd_want}" | sudo tee "${oomd_file}" >/dev/null
     sudo systemctl daemon-reload
     if ! dpkg-query -W -f='${Status}' earlyoom 2>/dev/null | grep -q 'ok installed'; then
