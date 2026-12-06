@@ -1,0 +1,56 @@
+# The session guard and setters shared by the GNOME run_ scripts. A change here
+# re-runs all three, since each one's rendered text changes.
+#
+# gsettings ships with glib, so it exists on any Linux box and its presence is
+# not evidence of a desktop. Two things then go wrong on a headless server.
+# Without a session bus every write fails to commit to dconf, and a schema may
+# not be installed at all, which makes `gsettings set` exit non-zero and --
+# under `set -e` -- fail the whole chezmoi run. That is not hypothetical: it
+# broke a provisioning run on a server whose only fault was having glib.
+if ! command -v gsettings >/dev/null 2>&1; then
+    exit 0
+fi
+
+# No session bus in the environment is the usual case over SSH. The user's
+# bus socket often exists anyway, since systemd starts it with any login, and
+# then the writes can go through it. Where there is none, exiting 0 would be
+# wrong on a desktop: chezmoi records a run_ script that succeeded and never
+# runs it again, so a desktop first applied over SSH would never get these
+# settings. So the script fails there instead, and the next apply from the
+# desktop runs it. gnome-shell is the test for a desktop because gsettings and
+# its schemas are not: glib and gsettings-desktop-schemas both turn up on
+# servers. A server without it exits 0, or every server apply would fail.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] &&
+    [ -z "${DISPLAY:-}" ] &&
+    [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    bus="${XDG_RUNTIME_DIR:-/run/user/${UID}}/bus"
+    if [ -S "${bus}" ]; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=${bus}"
+    elif command -v gnome-shell >/dev/null 2>&1; then
+        echo "${0##*/}: GNOME is installed but no session bus is reachable;" >&2
+        echo "  log in to the desktop, then run chezmoi apply again." >&2
+        exit 1
+    else
+        exit 0
+    fi
+fi
+
+# Set a key only where its schema is installed and new enough to have it:
+# color-scheme arrived in GNOME 42, dash-to-dock, ding and nemo are absent
+# outside Ubuntu's desktop, and a GNOME box without ibus is a normal
+# configuration. `gsettings range` fails on a missing schema or key.
+gset() {
+    if gsettings range "$1" "$2" >/dev/null 2>&1; then
+        gsettings set "$@"
+    fi
+}
+
+# The same for Pop Shell, whose schema ships inside the extension, not in the
+# system schema directory, so it needs --schemadir.
+pop_schemas="${HOME}/.local/share/gnome-shell/extensions/pop-shell@system76.com/schemas"
+pset() {
+    if [ -d "${pop_schemas}" ] &&
+        gsettings --schemadir "${pop_schemas}" range org.gnome.shell.extensions.pop-shell "$1" >/dev/null 2>&1; then
+        gsettings --schemadir "${pop_schemas}" set org.gnome.shell.extensions.pop-shell "$@"
+    fi
+}

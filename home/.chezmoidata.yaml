@@ -55,8 +55,8 @@ icons:
 
 desktop_keys:
   ## GNOME and Pop Shell keybindings, which
-  ## run_once_configure-gnome-keybindings.sh sets through gsettings. One
-  ## modifier per layer: Super for the desktop, the tmux prefix for the
+  ## run_once_configure-gnome-keybindings.sh.tmpl sets through gsettings.
+  ## One modifier per layer: Super for the desktop, the tmux prefix for the
   ## terminal, Ctrl for an app's tabs.
   ## Within a layer, h/j/k/l focus, with Shift move, with Alt resize.
   ##
