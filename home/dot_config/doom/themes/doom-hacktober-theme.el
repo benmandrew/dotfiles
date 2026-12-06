@@ -27,12 +27,12 @@
    (fg-alt     '("#8a8a8a" "#8a8a8a" "brightblack"  ))
 
    (base0      '("#0e0e0e" "#080808" "black"        ))
-   (base1      '("#191918" "#1c1c1c" "black"        ))
+   (base1      bg-alt)
    (base2      '("#222120" "#262626" "brightblack"  ))
    (base3      '("#2c2b2a" "#303030" "brightblack"  ))
    (base4      '("#464444" "#444444" "brightblack"  ))
    (base5      '("#6b6969" "#6c6c6c" "brightblack"  ))
-   (base6      '("#8a8a8a" "#8a8a8a" "brightblack"  ))
+   (base6      fg-alt)
    (base7      '("#a9a9a9" "#a8a8a8" "white"        ))
    (base8      '("#f1eee7" "#eeeeee" "brightwhite"  ))
 
@@ -82,7 +82,6 @@
    (modeline-bg-inactive-alt bg))
 
   (((line-number &override) :foreground base4)
-   ((line-number-current-line &override) :foreground fg)
    (mode-line :background modeline-bg :foreground modeline-fg)
    (mode-line-inactive :background modeline-bg-inactive :foreground modeline-fg-alt)
    (mode-line-emphasis :foreground highlight)
