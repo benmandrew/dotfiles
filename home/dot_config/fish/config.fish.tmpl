@@ -238,16 +238,19 @@ function watch --wraps watch
 end
 
 if command -q eza
+    # Conceal the @ marker for extended attributes, since macOS tags most files
+    # with com.apple.provenance.
+    set -gx EZA_COLORS xa=8
+    # eza lists one entry per line when piped, so only a terminal gets --long.
+    # The long view drops the owner and shows permissions only in octal.
+    # --classify=auto adds no indicators even in a terminal, so the terminal
+    # gets always and a pipe gets bare names.
     function ls --wraps eza
-        if isatty stdout
-            eza --long --group-directories-first $argv
-        else
-            eza --oneline --group-directories-first $argv
-        end
+        isatty stdout; and set -p argv --long --no-user --octal-permissions \
+            --no-permissions '--time-style=+%d/%m/%y %H:%M' --classify=always
+        eza --group-directories-first $argv
     end
-    abbr --add lsa eza --long --group-directories-first --all
 end
-abbr --add ll ls -l
 abbr --add la ls -la
 
 function mkcd
