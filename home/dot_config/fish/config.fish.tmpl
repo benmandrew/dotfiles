@@ -11,6 +11,9 @@
 # Only macOS has /System/Library, and the test saves forking uname.
 set -l os Linux
 test -d /System/Library/CoreServices; and set os Darwin
+# The XDG base directories, or the spec's defaults when unset.
+set -l config_home (set -q XDG_CONFIG_HOME; and echo $XDG_CONFIG_HOME; or echo ~/.config)
+set -l data_home (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)
 
 # --- Login environment ------------------------------------------------------
 #
@@ -91,7 +94,7 @@ if command -q moor
     set -gx PAGER "moor --wrap --tab-size=4 --quit-if-one-screen"
     set -gx MANPAGER $PAGER
 end
-set -gx GLOW_CONFIG_HOME (set -q XDG_CONFIG_HOME; and echo $XDG_CONFIG_HOME; or echo ~/.config)/glow
+set -gx GLOW_CONFIG_HOME $config_home/glow
 set -gx MAX_THINKING_TOKENS 8000
 set -gx WORKSPACE_ROOTS ~/projects
 set -gx CLAUDE_CODE_MAX_OUTPUT_TOKENS 64000
@@ -112,7 +115,6 @@ set -gx LS_COLORS "rs=0:di=01;34:ln=01;36:mh=00:pi=40;33:so=01;35:do=01;35"\
 #
 # fifc's preview rules load only in the `fish -c` fzf runs, which is not
 # interactive, so the plugins load there too.
-set -l data_home (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)
 if status is-interactive; or set -q _fifc_launched_by_fzf
     # fifc replaces Tab with fzf over fish's own completions.
     if test -d $data_home/fifc
@@ -364,13 +366,12 @@ if command -q atuin
         set -gx ATUIN_SESSION (string replace --all -- - '' $uuid)
         set -gx ATUIN_SHLVL $SHLVL
     end
-    _source_cached_init --depends (set -q ATUIN_CONFIG_DIR; and echo $ATUIN_CONFIG_DIR; or echo ~/.config/atuin)/config.toml \
+    _source_cached_init --depends (set -q ATUIN_CONFIG_DIR; and echo $ATUIN_CONFIG_DIR; or echo $config_home/atuin)/config.toml \
         atuin init fish --disable-up-arrow --disable-ai
     # Autosuggestions read fish's own history alone, so atuin-fish-history
     # exports atuin's into a fish history file, off the startup path. The
     # first shell keeps the default file until the export exists.
-    set -l fish_data (set -q XDG_DATA_HOME; and echo $XDG_DATA_HOME; or echo ~/.local/share)/fish
-    test -e $fish_data/atuin_history; and set -g fish_history atuin
+    test -e $data_home/fish/atuin_history; and set -g fish_history atuin
     if command -q atuin-fish-history
         atuin-fish-history </dev/null >/dev/null 2>&1 &
         disown
