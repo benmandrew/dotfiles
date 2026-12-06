@@ -9,25 +9,31 @@ set -euo pipefail
 # it. This script does the fetching, so a fresh machine ends up with the
 # plugins the settings file already claims are enabled.
 #
-# chezmoi re-runs a run_onchange_ script when the script's own content changes,
-# so adding an entry to PLUGINS below is enough to trigger the install.
+# chezmoi re-runs a run_onchange_ script when its rendered content changes, so
+# adding a plugin to enabledPlugins is enough to trigger the install.
 #
 # Note: `claude plugin marketplace add` writes extraKnownMarketplaces into
 # the profile's settings.json itself, and reorders the other keys while it is
 # there. That is why the add is guarded — it should run once on a new machine,
-# never on a machine where the marketplace is already registered. The next
-# `chezmoi apply` restores the canonical key order.
+# never on a machine where the marketplace is already registered. The reorder
+# does no harm: the settings modify script merges without reordering.
 
-# marketplace-source:marketplace-name:plugin-name
-#
-# Keep this in step with enabledPlugins in
-# .chezmoitemplates/claude-settings.json.tmpl: a plugin enabled there but
-# missing here is enabled on paper and absent on disk.
+# marketplace-source:marketplace-name:plugin-name, one per key of
+# enabledPlugins in .chezmoitemplates/claude-settings.json.tmpl, disabled ones
+# included. A marketplace absent from extraKnownMarketplaces is the official
+# one.
+{{- $settings := includeTemplate "claude-settings.json.tmpl" . | fromJson }}
 PLUGINS=(
-    "anthropics/claude-plugins-official:claude-plugins-official:clangd-lsp"
-    "anthropics/claude-plugins-official:claude-plugins-official:pyright-lsp"
-    "anthropics/claude-plugins-official:claude-plugins-official:lua-lsp"
-    "isaaccorley/skills:isaaccorley-skills:bib-audit"
+{{- range $id, $_ := $settings.enabledPlugins }}
+{{-   $parts := splitList "@" $id }}
+{{-   $plugin := index $parts 0 }}
+{{-   $marketplace := index $parts 1 }}
+{{-   $source := "anthropics/claude-plugins-official" }}
+{{-   with index $settings.extraKnownMarketplaces $marketplace }}
+{{-     $source = .source.repo }}
+{{-   end }}
+    "{{ $source }}:{{ $marketplace }}:{{ $plugin }}"
+{{- end }}
 )
 
 if ! command -v claude >/dev/null 2>&1; then

@@ -25,20 +25,21 @@ if [ -n "$session_id" ]; then
         "${HOME}"/.claude*/sessions/*.json 2>/dev/null | head -n1 || true)"
 fi
 
-label="${name:-$(basename "${cwd:-$PWD}")}"
+dir="${cwd:-$PWD}"
+label="${name:-${dir##*/}}"
 
 # The notification is the optional half of this hook. Over SSH there is no
 # session bus and no GUI to post to, and under errexit a failure here would end
 # the script before the tab flag below is written, which is the half that still
 # works there. So each notifier's failure is swallowed.
-case "$(uname -s)" in
-    Darwin)
+case "$OSTYPE" in
+    darwin*)
         osascript -e 'on run argv' \
             -e 'display notification (item 1 of argv) with title "Claude Code"' \
             -e 'end run' \
             "$label" >/dev/null 2>&1 || true
         ;;
-    Linux)
+    linux*)
         # Every idle prompt of every agent fires this, and the kept copies piled
         # up in GNOME's notification list until it lagged when opened. The tab
         # flag below already records which session is waiting.

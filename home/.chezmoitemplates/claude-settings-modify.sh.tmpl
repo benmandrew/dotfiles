@@ -7,8 +7,8 @@
 #
 # So chezmoi manages a *subset* of keys. The current file arrives on stdin; we
 # merge our keys over the top and emit the result. Session preferences Claude
-# Code writes for itself — model, theme, outputStyle, effortLevel,
-# feedbackDrafts — are deliberately absent from that subset, so they survive
+# Code writes for itself — model, theme, effortLevel, feedbackDrafts — are
+# deliberately absent from that subset, so they survive
 # every apply and stay per-machine. Same shape as the VS Code script beside
 # this one, minus its JSONC scrubber: Claude Code writes strict JSON, and a
 # comment in this file would break Claude Code before it reached chezmoi.
@@ -24,13 +24,12 @@ cat >"$tmpdir/managed" <<'CHEZMOI_MANAGED_SETTINGS'
 CHEZMOI_MANAGED_SETTINGS
 
 # Seeded on a machine that has no settings.json yet, then never touched again,
-# so a fresh box does not come up on the stock model, theme and output style.
-# None of the four is managed, so whatever Claude Code writes over them later
+# so a fresh box does not come up on the stock model, effort and theme. None of
+# the three is managed, so whatever Claude Code writes over them later
 # stands.
 cat >"$tmpdir/defaults" <<'CHEZMOI_SEEDED_SETTINGS'
 {
   "model": "claude-opus-5",
-  "outputStyle": "voice",
   "effortLevel": "high",
   "theme": "dark"
 }
@@ -38,7 +37,7 @@ CHEZMOI_SEEDED_SETTINGS
 
 # Whatever this script prints replaces settings.json, so every path that cannot
 # merge must hand back the file it was given rather than our keys alone: those
-# would silently drop model, theme, outputStyle, effortLevel and anything else
+# would silently drop model, theme, effortLevel and anything else
 # Claude Code wrote. Only a target with nothing in it can take less than that.
 keep_current() {
     echo "claude-settings: $1; leaving settings.json unchanged" >&2
@@ -65,7 +64,7 @@ fi
 
 # Empty stdin is a target that does not exist yet — a machine being
 # provisioned for the first time. That is the one moment the defaults apply.
-# Merging them in on every run instead would hoist their four keys to the front
+# Merging them in on every run instead would hoist their three keys to the front
 # of the output, so each time Claude Code reordered the file the merge would
 # reorder it back and the prompt this script exists to remove would return.
 if [ "$is_empty" = true ]; then
@@ -78,9 +77,8 @@ fi
 # wants. hooks is replaced whole as well: a key-by-key merge kept every hook
 # event the template had dropped, so removing rtk's PreToolUse entry here left
 # it running on every machine that had applied it. A literal `null` reads as an
-# empty object. Anything else that is not a
-# single JSON object (hand-mangled, half-written) is left alone with a warning,
-# rather than erroring out and leaving chezmoi unable to apply. The merge goes
+# empty object. Anything else that is not a single JSON object (hand-mangled,
+# half-written) is left alone with a warning, rather than erroring out and leaving chezmoi unable to apply. The merge goes
 # to a file first, so a jq that fails halfway prints nothing of its own.
 if jq -n --slurpfile cur "$tmpdir/current" --slurpfile man "$tmpdir/managed" '
     if ($cur | length) != 1 then error("expected one JSON value") else . end
