@@ -1,6 +1,6 @@
 # Command mode. C-a moves the client from root, where keys reach the pane, to
-# the cmd key table, where they run tmux commands. Most commands stay in
-# command mode, so a sequence of them needs one C-a. The mode ends one second
+# the cmd key table, where they run tmux commands. Movement and layout commands
+# stay in command mode, so a sequence of them needs one C-a. The mode ends one second
 # after C-a or the last such command, or at once on Escape. A second C-a sends
 # a literal C-a to the pane, so in a nested tmux C-a C-a reaches the inner
 # server's command mode, and C-a C-a C-a the one inside that (see the pass
@@ -409,14 +409,16 @@ if-shell '[ -f ~/.tmux/plugins/tpm/tpm ]' "run '~/.tmux/plugins/tpm/tpm'"
 
 # Command mode's key table, built here because tpm has now bound its keys into
 # prefix. The keys named below stay in command mode after they run, and so does
-# every repeat binding, such as the arrow resizes. Any other prefix key runs
-# once and returns to text mode. That set includes the keys that open a pane
+# every repeat binding, such as the arrow resizes. They are the keys pressed
+# several times in a row: moving between panes and windows, and layout. A key
+# usually followed by typing, such as c, s, v, x or a window number, runs once
+# and returns to text mode, like any other prefix key. That set includes the keys that open a pane
 # mode, such as [ for copy mode and S for choose-tree: while cmd is active its
 # bindings take every key, and the mode would never see one.
 #
 # A reload leaves cmd in place for the script to overwrite. `unbind -a -T cmd`
 # would drop every client in command mode back to root, r included.
-run '~/.config/tmux/cmd-table.sh Tab Space 0 1 2 3 4 5 6 7 8 9 L N P X c h j k l n o p r s v x z'
+run '~/.config/tmux/cmd-table.sh Tab Space L N P X h j k l n o p r z'
 # These follow the script, which would overwrite them with a prefix binding of
 # the same key.
 bind -T cmd Escape { switch-client -T root; refresh-client }
@@ -430,8 +432,11 @@ bind -T cmd Escape { switch-client -T root; refresh-client }
 bind -T cmd C-a    { send-keys C-a; switch-client -T pass; refresh-client; run -C '#{@cmd-arm}' }
 bind -T pass C-a   { send-keys C-a; switch-client -T pass; run -C '#{@cmd-arm}' }
 bind -T cmd a      { send-keys C-a; refresh-client }
-# A key cmd lacks would fall through to root and leave the borders stale. This
-# catches it: the client returns to text mode and the key is discarded.
+# cmd-table.sh binds every printable character in cmd to send itself to the
+# pane and return to text mode, so the first letter of fast typing is kept. Any
+# catches the other keys cmd lacks, which would fall through to root and leave
+# the borders stale: tmux hands a key to the pane only from the table the
+# client was in, so the key is discarded.
 bind -T cmd Any refresh-client
 # pass sends each of cmd's keys on to the pane, where the nested tmux is in
 # command mode, and the client returns to root. cmd-table.sh binds the keys

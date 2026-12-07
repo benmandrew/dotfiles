@@ -14,6 +14,11 @@
 # A one-shot key ends with refresh-client, since tmux repaints only the status
 # line on a table change, and the pane borders show the mode.
 #
+# Each printable character is bound in cmd before the prefix keys, which
+# replace the ones they share. It sends itself to the pane and returns to text
+# mode, so a letter typed straight after a one-shot key is kept: tmux would
+# discard a key the client's table lacks.
+#
 # Each key, and each printable character, is also bound in pass, to send itself
 # to the pane: for a nested tmux in command mode, or for text typed after a
 # literal C-a. See the pass table in ~/.tmux.conf.
@@ -32,7 +37,10 @@ BEGIN {
         c = sprintf("%c", n)
         q = (c == "\047") ? "\"" c "\"" : "\047" c "\047"
         printf "bind-key -T pass %s send-keys -l %s\n", q, q
+        printf "bind-key -T cmd %s send-keys -l %s \\; refresh-client\n", q, q
     }
+    print "bind-key -T cmd Enter send-keys Enter \\; refresh-client"
+    print "bind-key -T cmd BSpace send-keys BSpace \\; refresh-client"
     print "bind-key -T pass Space send-keys Space"
     print "bind-key -T pass Enter send-keys Enter"
     print "bind-key -T pass BSpace send-keys BSpace"
