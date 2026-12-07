@@ -2,6 +2,16 @@
 # and the shell config (~/.config/fish/config.fish) attaches the
 # local `main` session when TERM_PROGRAM is ghostty.
 
+# Fish by path, since Ghostty reads $SHELL first, and a desktop session started
+# before chsh keeps the old shell there until the next login. That shell never
+# execs tmux, so a detach drops back into it. The paths match
+# install_login_shell in scripts/installer/steps/system.py.
+{{- if eq .chezmoi.os "darwin" }}
+command = /opt/homebrew/bin/fish
+{{- else }}
+command = /usr/bin/fish
+{{- end }}
+
 # Font: Iosevka's strokes are thin, so text takes SemiBold
 # and bold takes Heavy, the faces install_terminal_font unpacks.
 # Ghostty embeds the Nerd Font symbols itself; the patched font stays as the
