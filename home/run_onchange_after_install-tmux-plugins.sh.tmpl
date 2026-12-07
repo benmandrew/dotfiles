@@ -1,0 +1,31 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# Clone the tmux plugins that ~/.tmux.conf declares. scripts/install.sh runs
+# tpm's install_plugins once, so a plugin added to the config later reached no
+# machine that only ran `chezmoi apply`: av3 had no tmux-resurrect, and its
+# save hook failed on every detach.
+#
+# The hash covers the @plugin lines alone, so other edits to the tmux config do
+# not re-run this script. It runs after chezmoi writes ~/.tmux.conf, which
+# install_plugins reads for those lines.
+# tmux-plugins-hash: {{ regexFindAll "(?m)^set -g @plugin .*$" (include "dot_tmux.conf.tmpl") -1 | join "\n" | sha256sum }}
+
+tpm="${HOME}/.tmux/plugins/tpm"
+
+if ! command -v tmux >/dev/null 2>&1; then
+    exit 0
+fi
+
+# tpm itself comes from scripts/install.sh. Without it there is nothing to run.
+if [[ ! -x "${tpm}/bin/install_plugins" || ! -f "${HOME}/.tmux.conf" ]]; then
+    exit 0
+fi
+
+"${tpm}/bin/install_plugins"
+
+# A running server loaded its plugins when it started, so load the new ones.
+if tmux ls >/dev/null 2>&1; then
+    tmux run-shell "${tpm}/tpm"
+fi
