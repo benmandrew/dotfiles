@@ -128,6 +128,16 @@ bind X confirm-before -p "kill-window #W? (y/n)" kill-window
 # Enable mouse control (clickable windows, panes, resizable panes)
 set -g mouse on
 set -g default-terminal "tmux-256color"
+
+# Fish by path, as in the Ghostty config: tmux captures default-shell from $SHELL
+# at server start, and a desktop session started before chsh keeps zsh there, so
+# a new window would open in zsh. The paths match install_login_shell in
+# scripts/installer/steps/system.py.
+{{- if eq .chezmoi.os "darwin" }}
+set -g default-shell /opt/homebrew/bin/fish
+{{- else }}
+set -g default-shell /usr/bin/fish
+{{- end }}
 {{- if eq .chezmoi.os "linux" }}
 
 # Each pane runs in a scope of its own in jobs.slice, whose memory cap keeps a
