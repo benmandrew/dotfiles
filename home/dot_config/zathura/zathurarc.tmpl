@@ -28,6 +28,16 @@ set recolor-lightcolor "#1C1C1C"
 set page-v-padding 6
 set page-h-padding 6
 
+{{ if eq .chezmoi.os "darwin" -}}
+# zathura multiplies each smooth-scroll delta by scroll-step, and the macOS
+# trackpad sends deltas large enough that the default of 40 overshoots. The
+# keys share the setting, so j and k feed a count of 10 to keep their 40 px step.
+# The arrow keys move 4 px.
+set scroll-step 4
+map j feedkeys "10<Down>"
+map k feedkeys "10<Up>"
+
+{{ end -}}
 # A mouse selection goes to the PRIMARY selection by default, which only
 # middle-click pastes. Send it to the clipboard, so Ctrl+V works.
 set selection-clipboard clipboard
