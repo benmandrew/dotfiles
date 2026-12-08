@@ -4,13 +4,12 @@ set synctex true
 # (~0.6s reveal) plus GNOME/Wayland deferring the paint of the unfocused window.
 # It is not fixable from here: a pty wrapper only speeds the `code` process exit,
 # not the visible reveal, and focus/flags/activation-tokens don't move it either.
-{{ if eq .chezmoi.os "linux" -}}
-# The wrapper restores DISPLAY and WAYLAND_DISPLAY, which a tmux window created
-# over SSH lacks; without them the code launcher exits and nothing happens.
-set synctex-editor-command "zathura-synctex-code %{input} %{line}"
-{{ else -}}
-set synctex-editor-command "code --reuse-window --goto %{input}:%{line}"
-{{ end -}}
+# The wrapper opens a vscode:// URL on macOS, where the code launcher shows a
+# second VS Code icon in the Dock. On Linux it restores DISPLAY and
+# WAYLAND_DISPLAY, which a tmux window created over SSH lacks; without them the
+# code launcher exits and nothing happens. The path is absolute, since a
+# zathura started from the Dock has launchd's PATH, without ~/.local/bin.
+set synctex-editor-command "{{ .chezmoi.homeDir }}/.local/bin/zathura-synctex-code %{input} %{line}"
 
 # Start in inverted colours; Ctrl+R toggles it per document. This needs the
 # nix profile's zathura on Linux: jammy's 0.4.9 recolours on one render thread,

@@ -1,25 +1,46 @@
 #!/bin/sh
 # zathura's SyncTeX editor command: open a source file at a line in VS Code.
 #
-# zathura passes its own environment to this command. A tmux window created
-# while a client was attached over SSH has no DISPLAY or WAYLAND_DISPLAY, and a
-# zathura started from it still opens, because GTK falls back to wayland-0. The
-# code launcher does not: it starts Electron before it hands the request to the
-# running window, and Electron exits at once without a display. So take the
-# variables from the graphical session that the systemd user manager records.
+# On macOS, the code launcher runs VS Code's own binary as a Node process, and
+# macOS shows that process as a second VS Code icon in the Dock until it exits.
+# A vscode:// URL goes to the VS Code that is already running, so no icon
+# appears. VS Code asks before it opens a file from a URL unless
+# security.promptForLocalFileProtocolHandling is false.
+#
+# On Linux, zathura passes its own environment to this command. A tmux window
+# created while a client was attached over SSH has no DISPLAY or
+# WAYLAND_DISPLAY, and a zathura started from it still opens, because GTK falls
+# back to wayland-0. The code launcher does not: it starts Electron before it
+# hands the request to the running window, and Electron exits at once without a
+# display. So take the variables from the graphical session that the systemd
+# user manager records.
 #
 # Usage: zathura-synctex-code <file> <line>
 set -u
+[ $# -eq 2 ] || {
+    echo "usage: zathura-synctex-code FILE LINE" >&2
+    exit 2
+}
+file=$1 line=$2
+system=$(uname)
+
+if [ "${system}" = Darwin ]; then
+    # A URL needs an absolute path, with the characters that would end or
+    # escape it percent-encoded.
+    case ${file} in /*) ;; *) file=${PWD}/${file} ;; esac
+    path=$(printf '%s' "${file}" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/#/%23/g' -e 's/?/%3F/g')
+    exec open "vscode://file${path}:${line}"
+fi
 
 if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     vars=$(systemctl --user show-environment 2>/dev/null |
         grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)=')
-    while IFS= read -r line; do
-        # shellcheck disable=SC2163 # line holds NAME=value
-        [ -n "${line}" ] && export "${line}"
-    done <<EOF
+    while IFS= read -r var; do
+        # shellcheck disable=SC2163 # var holds NAME=value
+        [ -n "${var}" ] && export "${var}"
+    done <<END
 ${vars}
-EOF
+END
 fi
 
-exec code --reuse-window --goto "$1:$2"
+exec code --reuse-window --goto "${file}:${line}"
