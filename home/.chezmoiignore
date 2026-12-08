@@ -8,6 +8,7 @@ Library/Application Support/Code/User/settings.json
 .local/bin/code
 .local/bin/recolour-icons
 .local/bin/tmux-pane-scope
+.local/bin/zathura-synctex-code
 .local/libexec/claude-capped
 {{ end }}
 .config/*/CLAUDE.md

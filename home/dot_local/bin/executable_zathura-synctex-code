@@ -1,0 +1,25 @@
+#!/bin/sh
+# zathura's SyncTeX editor command: open a source file at a line in VS Code.
+#
+# zathura passes its own environment to this command. A tmux window created
+# while a client was attached over SSH has no DISPLAY or WAYLAND_DISPLAY, and a
+# zathura started from it still opens, because GTK falls back to wayland-0. The
+# code launcher does not: it starts Electron before it hands the request to the
+# running window, and Electron exits at once without a display. So take the
+# variables from the graphical session that the systemd user manager records.
+#
+# Usage: zathura-synctex-code <file> <line>
+set -u
+
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    vars=$(systemctl --user show-environment 2>/dev/null |
+        grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)=')
+    while IFS= read -r line; do
+        # shellcheck disable=SC2163 # line holds NAME=value
+        [ -n "${line}" ] && export "${line}"
+    done <<EOF
+${vars}
+EOF
+fi
+
+exec code --reuse-window --goto "$1:$2"
