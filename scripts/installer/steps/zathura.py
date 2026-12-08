@@ -29,7 +29,23 @@ builds from source and ships each document backend as its own formula, so a
 bare `brew install zathura` renders nothing at all; the backend plugin is not a
 nicety. The plugin also has to be linked into place by hand: its formula
 installs the .dylib into its own keg, while zathura only scans
-$(brew --prefix zathura)/lib/zathura.
+$(brew --prefix zathura)/lib/zathura. That directory sits inside zathura's own
+keg, so every reinstall or upgrade of zathura removes the link, and zathura
+then opens an empty window with "Found no plugins" in its debug log.
+
+--with-synctex alone did not give the macOS build SyncTeX. zathura 2026.02.09
+asks meson for synctex >= 2, and the tap's synctex formula builds the 1.22
+parser but writes "Version: 1.21.0" into the synctex.pc it installs. meson
+logged "Found 1.21.0 but need: '>=2'", dropped SyncTeX and finished without an
+error, and the install receipt still listed --with-synctex. The parser
+declares every function zathura's SyncTeX code calls, so the step writes 2.0.0
+into the formula while it builds, and puts the tap's text back afterwards:
+`brew update` stashes a dirty tap, so a kept edit would leave one stash per
+run. Every brew call made while the formula is edited sets
+HOMEBREW_NO_AUTO_UPDATE, since an auto-update would stash the edit before the
+build read it. synctex.pc is written when synctex is installed, so synctex is
+rebuilt before zathura, and the step checks the linked library rather than the
+receipt.
 
 poppler is the backend on both platforms. The tap recommends mupdf and mupdf is
 the faster renderer, but only in ratio: measured on a 6-page typst paper, a
@@ -43,6 +59,9 @@ and is what Debian ships, so one backend covers both platforms.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import brew, tools
@@ -51,6 +70,13 @@ from ..runner import Step, StepContext, StepFailed
 TAP = "homebrew-zathura/zathura"
 BACKEND = "zathura-pdf-poppler"
 PLUGIN = "libpdf-poppler.dylib"
+SYNCTEX = "synctex"
+# What the tap's synctex formula writes into synctex.pc, and what it should.
+STALE_PC_VERSION = "1.21.0"
+PC_VERSION = "2.0.0"
+# zathura's meson build asks for synctex >= 2.
+SYNCTEX_NEEDED = "2"
+_PC_VERSION_LINE = re.compile(r"^Version: (\S+)$", re.MULTILINE)
 NIX_ENTRY = "zathura-with-plugins"
 PPI_PATCH_MARKER = Path("share/zathura/chezmoi-ppi-patch")
 NIX_EXPR = """\
@@ -99,17 +125,29 @@ def _install_macos(context: StepContext) -> None:
     if not _tap_is_trusted(context):
         context.log(f"Trusting tap {TAP}")
         context.run(["brew", "trust", "--tap", TAP])
-    if not brew.formula_installed(context, "zathura"):
-        context.log("Installing zathura")
-        context.run(["brew", "install", "zathura", "--with-synctex"])
-    elif context.upgrade:
-        context.log("Upgrading zathura")
-        # `brew upgrade` reuses the options a formula was installed with and
-        # appends any given here, so --with-synctex also repairs a build that
-        # predates it.
-        context.run(["brew", "upgrade", "zathura", "--with-synctex"])
-    else:
-        context.log("zathura already installed; skipping")
+    env = {**context.env, "HOMEBREW_NO_AUTO_UPDATE": "1"}
+    with _synctex_pc_version_fixed(context):
+        # A fresh zathura install builds synctex as its dependency, after the
+        # formula edit, so only a synctex already installed needs a rebuild.
+        if brew.formula_installed(context, SYNCTEX) and not tools.version_gte(
+            _synctex_pc_version(context) or "0", SYNCTEX_NEEDED
+        ):
+            context.log("Reinstalling synctex, whose synctex.pc is older than zathura accepts")
+            context.run(["brew", "reinstall", SYNCTEX], env=env)
+        if not brew.formula_installed(context, "zathura"):
+            context.log("Installing zathura")
+            context.run(["brew", "install", "zathura", "--with-synctex"], env=env)
+        elif context.upgrade:
+            context.log("Upgrading zathura")
+            # `brew upgrade` reuses the options a formula was installed with
+            # and appends any given here, so --with-synctex also repairs a
+            # build that predates it.
+            context.run(["brew", "upgrade", "zathura", "--with-synctex"], env=env)
+        else:
+            context.log("zathura already installed; skipping")
+        if not _links_synctex(context):
+            context.log("Rebuilding zathura, which was built without SyncTeX")
+            context.run(["brew", "reinstall", "zathura", "--with-synctex"], env=env)
     # Guarded separately from zathura itself: the two are distinct formulae,
     # and an interrupted first run can leave the viewer without a backend.
     if not brew.formula_installed(context, BACKEND):
@@ -120,9 +158,68 @@ def _install_macos(context: StepContext) -> None:
         context.run(["brew", "upgrade", BACKEND])
     _link_pdf_plugin(context)
     tools.require_runs(context, "zathura", "--version")
+    _check_build(context)
     context.log("zathura on macOS is a command-line tool. To also get a /Applications bundle")
     context.log("  that opens PDFs on double-click, run the tap's convert-into-app.sh:")
     context.log("  https://github.com/homebrew-zathura/homebrew-zathura")
+
+
+@contextmanager
+def _synctex_pc_version_fixed(context: StepContext) -> Iterator[None]:
+    """Have the tap's synctex formula write PC_VERSION while the block runs."""
+    formula = Path(context.capture(["brew", "--repo", TAP]) or "") / "Formula/synctex.rb"
+    try:
+        original = formula.read_text()
+    except OSError:
+        original = ""
+    versions = _PC_VERSION_LINE.findall(original)
+    if versions != [STALE_PC_VERSION]:
+        if not (len(versions) == 1 and tools.version_gte(versions[0], SYNCTEX_NEEDED)):
+            # The tap changed in a way this edit does not know; guessing could
+            # break the formula, and the check after the build fails loudly if
+            # SyncTeX is still missing.
+            context.log(
+                f"zathura: {formula} no longer writes Version: {STALE_PC_VERSION} into"
+                " synctex.pc; leaving it unedited"
+            )
+        yield
+        return
+    formula.write_text(_PC_VERSION_LINE.sub(f"Version: {PC_VERSION}", original))
+    try:
+        yield
+    finally:
+        formula.write_text(original)
+
+
+def _synctex_pc_version(context: StepContext) -> str | None:
+    """The version the installed synctex.pc declares, or None without one."""
+    prefix = context.capture(["brew", "--prefix", SYNCTEX]) or ""
+    try:
+        text = (Path(prefix) / "lib/pkgconfig/synctex.pc").read_text()
+    except OSError:
+        return None
+    found = _PC_VERSION_LINE.search(text)
+    return found.group(1) if found else None
+
+
+def _links_synctex(context: StepContext) -> bool:
+    prefix = context.capture(["brew", "--prefix", "zathura"]) or ""
+    libraries = context.capture(["otool", "-L", str(Path(prefix) / "bin/zathura")], quiet=True)
+    return "libsynctex" in (libraries or "")
+
+
+def _check_build(context: StepContext) -> None:
+    """Fail unless zathura has SyncTeX and loads the PDF backend."""
+    if not _links_synctex(context):
+        raise StepFailed(
+            "zathura: the build does not link libsynctex, so Ctrl+click cannot reach the"
+            " editor; see the build's meson log under ~/Library/Logs/Homebrew/zathura"
+        )
+    _, said = context.probe(["zathura", "--version"])
+    if "(plugin) pdf-poppler" not in said:
+        raise StepFailed(
+            "zathura: `zathura --version` lists no pdf-poppler plugin, so PDFs open blank"
+        )
 
 
 def _link_pdf_plugin(context: StepContext) -> None:
