@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 from installer.steps import STEPS, zathura
 
 from .support import StepCase
@@ -7,11 +9,14 @@ from .support import StepCase
 # A brew whose answers come from files under $HOME: `formulae` lists what is
 # installed, `tapped` and `trusted` exist once the tap is, and the tap's
 # checkout is $HOME/tap. Installing synctex copies the formula's Version line
-# into synctex.pc, and building zathura links SyncTeX, which `linked` records,
-# only when synctex.pc says 2 or later. A build with auto-update on fails,
-# since a real one would stash the formula edit first.
+# into synctex.pc. Building zathura links SyncTeX, which `linked` records, only
+# when synctex.pc says 2 or later, and applies the patch, which `patched`
+# records, when the formula names one that exists with the sha256 it gives.
+# `zathura-version` holds the installed version. A build with auto-update on
+# fails, since a real one would stash the formula edits first.
 BREW = """#!/bin/sh
 pc="$HOME/opt/synctex/lib/pkgconfig/synctex.pc"
+version() { cat "$HOME/zathura-version" 2>/dev/null || echo 2026.02.09; }
 case "$*" in
     tap) [ -e "$HOME/tapped" ] && echo homebrew-zathura/zathura; exit 0 ;;
     "trust --json v1")
@@ -19,6 +24,9 @@ case "$*" in
         else echo '{"taps": []}'; fi
         exit 0 ;;
     "list --formula "*) grep -qx "$3" "$HOME/formulae" 2>/dev/null; exit ;;
+    "list --versions zathura")
+        grep -qx zathura "$HOME/formulae" 2>/dev/null || exit 1
+        echo "zathura $(version)"; exit 0 ;;
     "--prefix "*) echo "$HOME/opt/$2"; exit 0 ;;
     "--repo homebrew-zathura/zathura") echo "$HOME/tap"; exit 0 ;;
 esac
@@ -36,11 +44,24 @@ build_synctex() {
 build_zathura() {
     build
     if grep -q '^Version: [2-9]' "$pc"; then touch "$HOME/linked"; else rm -f "$HOME/linked"; fi
+    formula="$HOME/tap/Formula/zathura.rb"
+    patch=$(sed -n 's|^ *url "file://\\(.*\\)"$|\\1|p' "$formula")
+    sha=$(sed -n 's|^ *sha256 "\\(.*\\)"$|\\1|p' "$formula")
+    rm -f "$HOME/patched"
+    if [ -n "$patch" ]; then
+        [ "$(shasum -a 256 "$patch" | cut -d' ' -f1)" = "$sha" ] || exit 1
+        touch "$HOME/patched"
+    fi
 }
 case "$1 $2" in
     "install zathura") [ -e "$pc" ] || build_synctex; build_zathura ;;
     "reinstall synctex") build_synctex ;;
-    "reinstall zathura" | "upgrade zathura") build_zathura ;;
+    "reinstall zathura") build_zathura ;;
+    "upgrade zathura")
+        if [ -n "${FAKE_ZATHURA_UPGRADES_TO:-}" ]; then
+            build_zathura
+            echo "$FAKE_ZATHURA_UPGRADES_TO" >"$HOME/zathura-version"
+        fi ;;
 esac
 case "$1" in install) echo "$2" >>"$HOME/formulae" ;; esac
 """
@@ -57,7 +78,7 @@ plugin="$HOME/opt/zathura/lib/zathura/libpdf-poppler.dylib"
 [ -e "$plugin" ] && echo "(plugin) pdf-poppler (2026.2.3) ($plugin)"
 exit 0
 """
-FORMULA = """class Synctex < Formula
+SYNCTEX_FORMULA = """class Synctex < Formula
   def install
     open("synctex.pc.in", "w") do |file|
       file.puts "Name: synctex
@@ -67,11 +88,22 @@ Libs: -L${{libdir}} -lsynctex"
   end
 end
 """
+ZATHURA_FORMULA = """class Zathura < Formula
+  depends_on "synctex" => :optional
+
+  on_macos do
+    option "with-no-titlebar", "Remove the title bar on macOS"
+  end
+end
+"""
+DIGEST = hashlib.sha256(zathura.PATCH.read_bytes()).hexdigest()
+STAMP = f"zathura 2026.02.09\npatch {DIGEST}\n"
 HINT = (
     "[install] zathura on macOS is a command-line tool. To also get a /Applications bundle\n"
     "[install]   that opens PDFs on double-click, run the tap's convert-into-app.sh:\n"
     "[install]   https://github.com/homebrew-zathura/homebrew-zathura\n"
 )
+REBUILD = "[install] Rebuilding zathura, which was not built with the current focus-click patch\n"
 
 
 class ZathuraMacosTest(StepCase):
@@ -83,15 +115,18 @@ class ZathuraMacosTest(StepCase):
         self.plugin = self.home / "opt/zathura-pdf-poppler/libpdf-poppler.dylib"
         self.plugin.parent.mkdir(parents=True)
         self.plugin.touch()
-        self.formula = self.home / "tap/Formula/synctex.rb"
-        self.formula.parent.mkdir(parents=True)
+        self.synctex = self.home / "tap/Formula/synctex.rb"
+        self.synctex.parent.mkdir(parents=True)
         self.tap_writes("1.21.0")
+        self.formula = self.home / "tap/Formula/zathura.rb"
+        self.formula.write_text(ZATHURA_FORMULA)
         self.pc = self.home / "opt/synctex/lib/pkgconfig/synctex.pc"
+        self.stamp = self.home / ".local/state/dotfiles/zathura-build"
 
     def tap_writes(self, version: str) -> None:
-        self.formula.write_text(FORMULA.format(version=version))
+        self.synctex.write_text(SYNCTEX_FORMULA.format(version=version))
 
-    def installed(self, pc: str = "2.0.0", linked: bool = True) -> None:
+    def installed(self, pc: str = "2.0.0", linked: bool = True, stamp: str | None = STAMP) -> None:
         """A machine with all three formulae, synctex.pc saying `pc`."""
         for name in ("tapped", "trusted"):
             (self.home / name).touch()
@@ -100,6 +135,13 @@ class ZathuraMacosTest(StepCase):
         self.pc.write_text(f"Version: {pc}\n")
         if linked:
             (self.home / "linked").touch()
+        if stamp is not None:
+            self.stamp.parent.mkdir(parents=True)
+            self.stamp.write_text(stamp)
+
+    def assert_tap_restored(self) -> None:
+        self.assertEqual(self.synctex.read_text(), SYNCTEX_FORMULA.format(version="1.21.0"))
+        self.assertEqual(self.formula.read_text(), ZATHURA_FORMULA)
 
     def mac(self, upgrade: bool = False) -> bool:
         return self.run_step(
@@ -126,9 +168,12 @@ class ZathuraMacosTest(StepCase):
         )
         link = self.home / "opt/zathura/lib/zathura/libpdf-poppler.dylib"
         self.assertEqual(link.resolve(), self.plugin.resolve())
-        # synctex was built from the edited formula, which is then put back.
+        # synctex and zathura were built from the edited formulae, which are
+        # then put back.
         self.assertEqual(self.pc.read_text(), "Version: 2.0.0\n")
-        self.assertEqual(self.formula.read_text(), FORMULA.format(version="1.21.0"))
+        self.assertTrue((self.home / "patched").exists())
+        self.assertEqual(self.stamp.read_text(), STAMP)
+        self.assert_tap_restored()
 
     def test_present_and_upgrade(self) -> None:
         self.installed()
@@ -140,6 +185,43 @@ class ZathuraMacosTest(StepCase):
             self.called(),
             ["brew upgrade zathura --with-synctex", "brew upgrade zathura-pdf-poppler"],
         )
+
+    def test_an_upgrade_that_builds_records_the_new_version(self) -> None:
+        self.installed()
+        self.env["FAKE_ZATHURA_UPGRADES_TO"] = "2026.12.01"
+        self.assertTrue(self.mac(upgrade=True))
+        self.assertNotIn("Rebuilding", self.said())
+        self.assertEqual(
+            self.called(),
+            ["brew upgrade zathura --with-synctex", "brew upgrade zathura-pdf-poppler"],
+        )
+        self.assertTrue((self.home / "patched").exists())
+        self.assertEqual(self.stamp.read_text(), f"zathura 2026.12.01\npatch {DIGEST}\n")
+
+    def test_a_build_without_a_stamp_is_rebuilt(self) -> None:
+        self.installed(stamp=None)
+        self.assertTrue(self.mac())
+        self.assertEqual(
+            self.said(), "[install] zathura already installed; skipping\n" + REBUILD + HINT
+        )
+        self.assertEqual(self.called(), ["brew reinstall zathura --with-synctex"])
+        self.assertTrue((self.home / "patched").exists())
+        self.assertEqual(self.stamp.read_text(), STAMP)
+        self.assert_tap_restored()
+        # Once rebuilt, the next run leaves it.
+        self.assertTrue(self.mac())
+        self.assertEqual(self.called(), ["brew reinstall zathura --with-synctex"])
+
+    def test_a_build_of_another_version_or_patch_is_rebuilt(self) -> None:
+        self.installed(stamp=None)
+        self.stamp.parent.mkdir(parents=True)
+        for stamp in (f"zathura 2026.01.01\npatch {DIGEST}\n", "zathura 2026.02.09\npatch 00\n"):
+            with self.subTest(stamp=stamp):
+                self.stamp.write_text(stamp)
+                self.calls.unlink(missing_ok=True)
+                self.assertTrue(self.mac())
+                self.assertEqual(self.called(), ["brew reinstall zathura --with-synctex"])
+                self.assertEqual(self.stamp.read_text(), STAMP)
 
     def test_a_stale_synctex_is_rebuilt_before_zathura(self) -> None:
         self.installed(pc="1.21.0", linked=False)
@@ -154,30 +236,53 @@ class ZathuraMacosTest(StepCase):
             self.called(),
             ["brew reinstall synctex", "brew reinstall zathura --with-synctex"],
         )
-        self.assertEqual(self.formula.read_text(), FORMULA.format(version="1.21.0"))
+        self.assert_tap_restored()
 
     def test_a_zathura_without_synctex_is_rebuilt(self) -> None:
         self.installed(linked=False)
         self.assertTrue(self.mac())
         self.assertEqual(self.called(), ["brew reinstall zathura --with-synctex"])
 
-    def test_a_failed_build_puts_the_formula_back(self) -> None:
+    def test_a_failed_build_names_the_patch_and_puts_the_tap_back(self) -> None:
         self.env["FAKE_BREW_FAILS"] = "install zathura --with-synctex"
         self.assertFalse(self.mac())
-        self.assertEqual(self.formula.read_text(), FORMULA.format(version="1.21.0"))
+        self.assertIn("if macos-focus-click-selection.diff no longer applies", self.said())
+        self.assertFalse(self.stamp.exists())
+        self.assert_tap_restored()
+
+    def test_a_formula_patched_by_hand_is_left_alone(self) -> None:
+        by_hand = ZATHURA_FORMULA.replace(
+            "  on_macos do",
+            f'  patch do\n    url "file://{zathura.PATCH}"\n    sha256 "{DIGEST}"\n  end\n\n'
+            "  on_macos do",
+        )
+        self.formula.write_text(by_hand)
+        self.assertTrue(self.mac())
+        self.assertTrue((self.home / "patched").exists())
+        self.assertEqual(self.formula.read_text(), by_hand)
+        self.assertEqual(self.stamp.read_text(), STAMP)
+
+    def test_a_formula_without_the_anchor_builds_unpatched(self) -> None:
+        self.formula.write_text("class Zathura < Formula\nend\n")
+        self.assertTrue(self.mac())
+        self.assertIn(
+            "has no on_macos block to place macos-focus-click-selection.diff", self.said()
+        )
+        self.assertFalse((self.home / "patched").exists())
+        self.assertEqual(self.stamp.read_text(), "zathura 2026.02.09\npatch none\n")
 
     def test_a_fixed_tap_is_left_alone(self) -> None:
         self.tap_writes("2.1.0")
         self.assertTrue(self.mac())
         self.assertNotIn("leaving it unedited", self.said())
-        self.assertEqual(self.formula.read_text(), FORMULA.format(version="2.1.0"))
+        self.assertEqual(self.synctex.read_text(), SYNCTEX_FORMULA.format(version="2.1.0"))
 
     def test_an_unknown_tap_change_warns_and_fails_without_synctex(self) -> None:
         self.tap_writes("1.22.0")
         self.assertFalse(self.mac())
         self.assertIn("no longer writes Version: 1.21.0 into synctex.pc", self.said())
         self.assertIn("does not link libsynctex", self.said())
-        self.assertEqual(self.formula.read_text(), FORMULA.format(version="1.22.0"))
+        self.assertEqual(self.synctex.read_text(), SYNCTEX_FORMULA.format(version="1.22.0"))
 
     def test_a_zathura_that_loads_no_plugin(self) -> None:
         self.installed()

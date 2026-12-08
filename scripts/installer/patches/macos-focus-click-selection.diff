@@ -1,0 +1,17 @@
+--- a/zathura/page-widget.c	2026-12-08 23:24:07.554983738 +0000
++++ b/zathura/page-widget.c	2026-12-08 23:24:07.618436003 +0000
+@@ -1142,6 +1142,14 @@
+   const double scale           = zathura_document_get_scale(document);
+ 
+   if (event->state & GDK_BUTTON1_MASK) { /* holding left mouse button */
++    if (priv->mouse.selection.x1 == -1 && priv->mouse.selection.y1 == -1) {
++      /* No press started this drag: on macOS, the click that focuses the
++       * window is not delivered. Start the selection here, not at (-1, -1). */
++      rotate_point(priv->zathura, zathura_page_get_index(priv->page), event->x, event->y, &priv->mouse.selection.x1,
++                   &priv->mouse.selection.y1);
++      priv->mouse.selection.x2 = priv->mouse.selection.x1;
++      priv->mouse.selection.y2 = priv->mouse.selection.y1;
++    }
+     zathura_page_widget_clear_selection(page);
+     if (event->state & priv->zathura->global.highlighter_modmask) {
+       double x, y;

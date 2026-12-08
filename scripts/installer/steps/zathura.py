@@ -47,6 +47,16 @@ build read it. synctex.pc is written when synctex is installed, so synctex is
 rebuilt before zathura, and the step checks the linked library rather than the
 receipt.
 
+The macOS build also carries a local patch, PATCH, added to the tap's zathura
+formula the same way. On macOS the click that focuses the window never arrives
+as a button press, but the motion events with the button held do, so the
+selection grew from its reset point (-1, -1) and the click selected and copied
+everything from the top-left of the page to the pointer. The patch starts the
+selection at the first motion point instead. The binary shows no sign of the
+patch, so BUILD_STAMP records the zathura version and the patch's sha256 after
+each build, and a mismatch rebuilds. The patch lives in this repository rather
+than under ~/.config, since the installer runs before `chezmoi apply`.
+
 poppler is the backend on both platforms. The tap recommends mupdf and mupdf is
 the faster renderer, but only in ratio: measured on a 6-page typst paper, a
 single-page re-render, which is all watch mode does, is 24.3ms under mupdf
@@ -58,10 +68,10 @@ and is what Debian ships, so one backend covers both platforms.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack
 from pathlib import Path
 
 from .. import brew, tools
@@ -77,6 +87,11 @@ PC_VERSION = "2.0.0"
 # zathura's meson build asks for synctex >= 2.
 SYNCTEX_NEEDED = "2"
 _PC_VERSION_LINE = re.compile(r"^Version: (\S+)$", re.MULTILINE)
+PATCH = Path(__file__).resolve().parent.parent / "patches" / "macos-focus-click-selection.diff"
+# The patch block goes before this line of the tap's zathura formula, where a
+# hand-made edit built and ran.
+_PATCH_ANCHOR = re.compile(r"^  on_macos do$", re.MULTILINE)
+BUILD_STAMP = Path("dotfiles/zathura-build")
 NIX_ENTRY = "zathura-with-plugins"
 PPI_PATCH_MARKER = Path("share/zathura/chezmoi-ppi-patch")
 NIX_EXPR = """\
@@ -125,37 +140,11 @@ def _install_macos(context: StepContext) -> None:
     if not _tap_is_trusted(context):
         context.log(f"Trusting tap {TAP}")
         context.run(["brew", "trust", "--tap", TAP])
-    env = {**context.env, "HOMEBREW_NO_AUTO_UPDATE": "1"}
-    with _synctex_pc_version_fixed(context):
-        # A fresh zathura install builds synctex as its dependency, after the
-        # formula edit, so only a synctex already installed needs a rebuild.
-        if brew.formula_installed(context, SYNCTEX) and not tools.version_gte(
-            _synctex_pc_version(context) or "0", SYNCTEX_NEEDED
-        ):
-            context.log("Reinstalling synctex, whose synctex.pc is older than zathura accepts")
-            context.run(["brew", "reinstall", SYNCTEX], env=env)
-        if not brew.formula_installed(context, "zathura"):
-            context.log("Installing zathura")
-            context.run(["brew", "install", "zathura", "--with-synctex"], env=env)
-        elif context.upgrade:
-            context.log("Upgrading zathura")
-            # `brew upgrade` reuses the options a formula was installed with
-            # and appends any given here, so --with-synctex also repairs a
-            # build that predates it.
-            context.run(["brew", "upgrade", "zathura", "--with-synctex"], env=env)
-        else:
-            context.log("zathura already installed; skipping")
-        if not _links_synctex(context):
-            context.log("Rebuilding zathura, which was built without SyncTeX")
-            context.run(["brew", "reinstall", "zathura", "--with-synctex"], env=env)
-    # Guarded separately from zathura itself: the two are distinct formulae,
-    # and an interrupted first run can leave the viewer without a backend.
-    if not brew.formula_installed(context, BACKEND):
-        context.log(f"Installing {BACKEND}")
-        context.run(["brew", "install", BACKEND])
-    elif context.upgrade:
-        context.log(f"Upgrading {BACKEND}")
-        context.run(["brew", "upgrade", BACKEND])
+    formulae = Path(context.capture(["brew", "--repo", TAP]) or "") / "Formula"
+    with ExitStack() as edits:
+        _fix_synctex_pc_version(context, edits, formulae / "synctex.rb")
+        patch = _add_focus_click_patch(context, edits, formulae / "zathura.rb")
+        _build_macos(context, patch)
     _link_pdf_plugin(context)
     tools.require_runs(context, "zathura", "--version")
     _check_build(context)
@@ -164,31 +153,155 @@ def _install_macos(context: StepContext) -> None:
     context.log("  https://github.com/homebrew-zathura/homebrew-zathura")
 
 
-@contextmanager
-def _synctex_pc_version_fixed(context: StepContext) -> Iterator[None]:
-    """Have the tap's synctex formula write PC_VERSION while the block runs."""
-    formula = Path(context.capture(["brew", "--repo", TAP]) or "") / "Formula/synctex.rb"
+def _build_macos(context: StepContext, patch: str) -> None:
+    """Install or rebuild synctex, zathura and the backend from the edited tap.
+
+    `patch` is the sha256 of the patch the zathura formula applies, or "".
+    """
+    env = {**context.env, "HOMEBREW_NO_AUTO_UPDATE": "1"}
+    # A fresh zathura install builds synctex as its dependency, after the
+    # formula edit, so only a synctex already installed needs a rebuild.
+    if brew.formula_installed(context, SYNCTEX) and not tools.version_gte(
+        _synctex_pc_version(context) or "0", SYNCTEX_NEEDED
+    ):
+        context.log("Reinstalling synctex, whose synctex.pc is older than zathura accepts")
+        context.run(["brew", "reinstall", SYNCTEX], env=env)
+    if not brew.formula_installed(context, "zathura"):
+        context.log("Installing zathura")
+        _build_zathura(context, ["brew", "install", "zathura", "--with-synctex"], env, patch)
+    elif context.upgrade:
+        context.log("Upgrading zathura")
+        before = _zathura_version(context)
+        # `brew upgrade` reuses the options a formula was installed with and
+        # appends any given here, so --with-synctex also repairs a build that
+        # predates it. It builds nothing when zathura is current, and then the
+        # stamp still describes the installed build.
+        context.run(["brew", "upgrade", "zathura", "--with-synctex"], env=env)
+        if _zathura_version(context) != before:
+            _write_stamp(context, patch)
+    else:
+        context.log("zathura already installed; skipping")
+    # Guarded separately from zathura itself: the two are distinct formulae,
+    # and an interrupted first run can leave the viewer without a backend.
+    # Inside the formula edits, since the backend depends on zathura and an
+    # upgrade of it can upgrade zathura too.
+    if not brew.formula_installed(context, BACKEND):
+        context.log(f"Installing {BACKEND}")
+        context.run(["brew", "install", BACKEND], env=env)
+    elif context.upgrade:
+        context.log(f"Upgrading {BACKEND}")
+        context.run(["brew", "upgrade", BACKEND], env=env)
+    if not _links_synctex(context):
+        context.log("Rebuilding zathura, which was built without SyncTeX")
+    elif _read_stamp(context) != _stamp(context, patch):
+        context.log("Rebuilding zathura, which was not built with the current focus-click patch")
+    else:
+        return
+    _build_zathura(context, ["brew", "reinstall", "zathura", "--with-synctex"], env, patch)
+
+
+def _build_zathura(context: StepContext, argv: list[str], env: dict[str, str], patch: str) -> None:
+    """Build zathura with `argv` and record the build in the stamp."""
+    try:
+        context.run(argv, env=env)
+    except StepFailed as failure:
+        if not patch:
+            raise
+        # brew leaves the zathura that was there before a failed build.
+        raise StepFailed(
+            f"{failure}; if {PATCH.name} no longer applies to this zathura, update or drop"
+            " it in scripts/installer/patches (build log: ~/Library/Logs/Homebrew/zathura)"
+        ) from failure
+    _write_stamp(context, patch)
+
+
+def _edit_for_build(edits: ExitStack, path: Path, original: str, edited: str) -> None:
+    """Write `edited` to `path` until `edits` closes, then put `original` back.
+
+    `brew update` stashes a dirty tap, so an edit left in place would leave
+    one stash per run.
+    """
+    path.write_text(edited)
+    edits.callback(path.write_text, original)
+
+
+def _fix_synctex_pc_version(context: StepContext, edits: ExitStack, formula: Path) -> None:
+    """Have the tap's synctex formula write PC_VERSION while `edits` is open."""
     try:
         original = formula.read_text()
     except OSError:
         original = ""
     versions = _PC_VERSION_LINE.findall(original)
-    if versions != [STALE_PC_VERSION]:
-        if not (len(versions) == 1 and tools.version_gte(versions[0], SYNCTEX_NEEDED)):
-            # The tap changed in a way this edit does not know; guessing could
-            # break the formula, and the check after the build fails loudly if
-            # SyncTeX is still missing.
-            context.log(
-                f"zathura: {formula} no longer writes Version: {STALE_PC_VERSION} into"
-                " synctex.pc; leaving it unedited"
-            )
-        yield
-        return
-    formula.write_text(_PC_VERSION_LINE.sub(f"Version: {PC_VERSION}", original))
+    if versions == [STALE_PC_VERSION]:
+        edited = _PC_VERSION_LINE.sub(f"Version: {PC_VERSION}", original)
+        _edit_for_build(edits, formula, original, edited)
+    elif not (len(versions) == 1 and tools.version_gte(versions[0], SYNCTEX_NEEDED)):
+        # The tap changed in a way this edit does not know; guessing could
+        # break the formula, and the check after the build fails loudly if
+        # SyncTeX is still missing.
+        context.log(
+            f"zathura: {formula} no longer writes Version: {STALE_PC_VERSION} into"
+            " synctex.pc; leaving it unedited"
+        )
+
+
+def _add_focus_click_patch(context: StepContext, edits: ExitStack, formula: Path) -> str:
+    """Have the tap's zathura formula apply PATCH while `edits` is open.
+
+    Returns the patch's sha256, or "" when the formula will not apply it.
+    """
+    digest = hashlib.sha256(PATCH.read_bytes()).hexdigest()
     try:
-        yield
-    finally:
-        formula.write_text(original)
+        original = formula.read_text()
+    except OSError:
+        original = ""
+    if PATCH.name in original:
+        # Edited by hand already, as it was before this step carried the patch.
+        return digest
+    anchor = _PATCH_ANCHOR.search(original)
+    if anchor is None:
+        context.log(
+            f"zathura: {formula} has no on_macos block to place {PATCH.name} before;"
+            " building without it"
+        )
+        return ""
+    block = (
+        "  # Added by the dotfiles installer while it builds.\n"
+        "  patch do\n"
+        f'    url "{PATCH.as_uri()}"\n'
+        f'    sha256 "{digest}"\n'
+        "  end\n\n"
+    )
+    edited = original[: anchor.start()] + block + original[anchor.start() :]
+    _edit_for_build(edits, formula, original, edited)
+    return digest
+
+
+def _zathura_version(context: StepContext) -> str:
+    return context.capture(["brew", "list", "--versions", "zathura"], quiet=True) or ""
+
+
+def _stamp_path(context: StepContext) -> Path:
+    state = context.env.get("XDG_STATE_HOME") or str(context.home / ".local/state")
+    return Path(state) / BUILD_STAMP
+
+
+def _stamp(context: StepContext, patch: str) -> str:
+    """What the stamp says of a zathura built now with `patch`."""
+    return f"{_zathura_version(context)}\npatch {patch or 'none'}\n"
+
+
+def _read_stamp(context: StepContext) -> str | None:
+    try:
+        return _stamp_path(context).read_text()
+    except OSError:
+        return None
+
+
+def _write_stamp(context: StepContext, patch: str) -> None:
+    path = _stamp_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_stamp(context, patch))
 
 
 def _synctex_pc_version(context: StepContext) -> str | None:
