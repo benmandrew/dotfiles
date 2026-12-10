@@ -22,10 +22,6 @@ Keep architectural decisions, constraints and standards in the project's `CLAUDE
 
 Use the `commit-message` agent for commit bodies. The output style covers all other prose.
 
-## Line breaks in prose files
-
-In files that are entirely prose (`.md`, `.txt`, `.tex`), put each paragraph on one line and never hard-wrap, since some renderers honour the newlines. If a file is already hard-wrapped throughout, keep its convention unless asked to reflow it.
-
 ## Batching commits
 
 Group related changes into a single commit — a bug fix and its test, a refactor and the call-site update, a feature and the docs that describe it. Unrelated changes belong in separate commits even if they were made in the same session.
