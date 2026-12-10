@@ -87,6 +87,8 @@ case $title in
     '' | *[!A-Za-z0-9._-]*) die "title must be one word of [A-Za-z0-9._-]" ;;
 esac
 [ "${#title}" -le 24 ] || die "title must be 24 characters or fewer"
+# Lowercased here, so the format does not depend on the caller remembering it.
+title=$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]')
 
 # Written atomically, since the tmux status line reads it on every tick.
 tmp="$titles/.$claude_pid.$$"
