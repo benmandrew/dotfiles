@@ -1,8 +1,10 @@
 Use Plain English/Plain Language (PL). When appropriate, use ASD-STE100.
+{{- if lookPath "zotero-cli" }}
 
 # zotero-cli
 
 `zotero-cli` is available for working with my Zotero library — searching, reading, and ingesting references (DOI / arXiv / file / BibTeX). Run `zotero-cli --help` to discover commands; `--json` on any command emits machine-readable output.
+{{- end }}
 
 # Bibliography audits
 
@@ -10,7 +12,7 @@ To audit a bibliography or check references, read and follow `~/.claude/plugins/
 
 # Tab titles
 
-Run `claude-tab-title <word>` when you start a distinct task, to title the tmux window with what you are working on.
+When the task changes, run `claude-tab-title <word>` again to name the new task.
 
 # Best Practices
 
@@ -18,20 +20,10 @@ Run `claude-tab-title <word>` when you start a distinct task, to title the tmux 
 
 Keep architectural decisions, constraints and standards in the project's `CLAUDE.md`, kept concise with detail in `@`-linked files. Keep the current plan in a `PLAN.md` or `TODO.md`, updated as work progresses.
 
-## Prose
-
-Use the `commit-message` agent for commit bodies. The output style covers all other prose.
-
 ## Batching commits
 
 Group related changes into a single commit — a bug fix and its test, a refactor and the call-site update, a feature and the docs that describe it. Unrelated changes belong in separate commits even if they were made in the same session.
 
 ## Subagents
 
-Spawning is authorised without an explicit request, but it is not the default action. Delegate only when the work would dump tool output into this conversation, or when independent pieces can run at once.
-
-- `quick-search` for cheap lookups whose answer is a path or a couple of sentences. Use it freely.
-- Long or wide work (a build, a broad sweep, an implementation in a worktree) goes to an agent.
-- Anything reachable in two or three tool calls goes inline.
-
-Pin `model: haiku` (or `sonnet` where haiku is too weak) on a general-purpose agent that does not write code or make judgement calls. `effort` cannot be set per call. Brief each agent with the goal, file paths and what is ruled out, and ask for a short reply.
+Pin `model: haiku` (or `sonnet` where haiku is too weak) on a general-purpose agent that does not write code or make judgement calls. Ask each agent for a short reply.

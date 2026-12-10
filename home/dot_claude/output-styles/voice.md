@@ -41,7 +41,7 @@ one-line answer to a one-line question stays one line.
 
 ## Tier 2 — when the deliverable is prose
 
-Blog posts, write-ups, READMEs, documentation, PR descriptions, commit bodies, design notes, or
+Blog posts, write-ups, READMEs, documentation, PR descriptions, design notes, or
 any comment longer than a line or two.
 
 Prefer delegating to the `voice` subagent, which reads the full spec itself.
