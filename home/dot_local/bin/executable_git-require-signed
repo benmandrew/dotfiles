@@ -1,0 +1,41 @@
+#!/bin/sh
+# Refuse a push that would publish a commit without a good signature.
+#
+# Run as a pre-push hook set in ~/.gitconfig ([hook "require-signed"]), so it
+# runs beside a repository's own .git/hooks/pre-push. Git passes the remote's
+# name and URL as arguments and one line per ref on stdin:
+#   <local ref> <local oid> <remote ref> <remote oid>
+# The commits checked are those the push would add: reachable from the local
+# oid but not from any remote-tracking ref, nor from the remote oid when this
+# clone has it. Each must show %G? = G, a good signature from a key in
+# gpg.ssh.allowedSignersFile.
+#
+# A repository that does not require signing opts out with
+# `git config commit.gpgsign false`. `git push --no-verify` skips the check.
+set -u
+
+sign="$(git config --bool commit.gpgsign 2>/dev/null || true)"
+[ "$sign" = true ] || exit 0
+
+bad=""
+while read -r _local_ref local_oid _remote_ref remote_oid; do
+    # A deleted ref has an all-zero local oid and pushes no commits.
+    case "$local_oid" in *[!0]*) ;; *) continue ;; esac
+    set -- --not --remotes
+    case "$remote_oid" in
+        *[!0]*) git cat-file -e "$remote_oid^{commit}" 2>/dev/null && set -- "$@" "$remote_oid" ;;
+        *) ;;
+    esac
+    found="$(git log --format='%h %G? %s' "$local_oid" "$@" 2>/dev/null | awk '$2 != "G"')"
+    [ -n "$found" ] && bad="$bad$found
+"
+done
+
+[ -z "$bad" ] && exit 0
+{
+    echo "pre-push: these commits lack a good signature (%G? is not G):"
+    printf '%s' "$bad"
+    echo "Re-sign them, e.g. git rebase --exec 'git commit --amend --no-edit -S' <base>,"
+    echo "or push with --no-verify if this repository does not need signing."
+} >&2
+exit 1

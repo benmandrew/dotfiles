@@ -74,6 +74,11 @@
 [hook "seed-worktree"]
     event = post-checkout
     command = {{ .chezmoi.homeDir }}/.local/bin/git-seed-worktree
+# Refuses a push that would publish a commit without a good signature; see the
+# script's header. A repository opts out with commit.gpgsign = false.
+[hook "require-signed"]
+    event = pre-push
+    command = {{ .chezmoi.homeDir }}/.local/bin/git-require-signed
 [commit]
     gpgsign = true
     template = {{ .chezmoi.homeDir }}/.config/git/.gitmessage

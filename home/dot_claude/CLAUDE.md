@@ -30,10 +30,6 @@ In files that are entirely prose (`.md`, `.txt`, `.tex`), put each paragraph on 
 
 Group related changes into a single commit — a bug fix and its test, a refactor and the call-site update, a feature and the docs that describe it. Unrelated changes belong in separate commits even if they were made in the same session.
 
-## Signed commits
-
-Every repository requires signed commits unless its own instructions say otherwise. `~/.gitconfig` signs with SSH through `commit.gpgsign` and `tag.gpgsign`, and porcelain (`git commit`, `--amend`, `rebase`, `cherry-pick`) honours that. Plumbing does not: `git commit-tree` signs only with `-S`. Before pushing, check that `git log --format='%h %G? %s' <base>..HEAD` shows `G` on every commit. Because `tag.gpgsign` is on, a lightweight `git tag` fails with "no tag message?"; pass `-m`, or keep a backup ref as a branch.
-
 ## Subagents
 
 Spawning is authorised without an explicit request, but it is not the default action. Delegate only when the work would dump tool output into this conversation, or when independent pieces can run at once.
