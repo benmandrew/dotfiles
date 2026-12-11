@@ -9,8 +9,10 @@ NPM = """#!/bin/sh
 echo "npm $*" >>"$FAKE_CALLS"
 if [ "$1" = install ]; then
     mkdir -p "$HOME/.local/bin"
-    printf '#!/bin/sh\\n' >"$HOME/.local/bin/$3"
-    chmod +x "$HOME/.local/bin/$3"
+    command=$(basename "$3")
+    [ "$command" = pi-coding-agent ] && command=pi
+    printf '#!/bin/sh\\n' >"$HOME/.local/bin/$command"
+    chmod +x "$HOME/.local/bin/$command"
 fi
 """
 
@@ -85,10 +87,12 @@ class NpmGlobalsTest(StepCase):
             ("install_pyright", "pyright"),
             ("install_bash_ls", "bash-language-server"),
             ("install_ccusage", "ccusage"),
+            ("install_pi", node.PI_PACKAGE),
         ):
             with self.subTest(step):
                 self.assertTrue(self.run_step(STEPS[step]))
-                self.assertIn(f"[install] Installing {package}\n", self.said())
+                label = "pi" if package == node.PI_PACKAGE else package
+                self.assertIn(f"[install] Installing {label}\n", self.said())
                 self.assertEqual(
                     self.called()[-2:],
                     [f"npm config set prefix {self.home}/.local", f"npm install -g {package}"],

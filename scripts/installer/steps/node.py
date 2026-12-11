@@ -10,6 +10,7 @@ from ..runner import Step, StepContext, StepFailed
 
 MIN_MAJOR = 20
 SETUP_URL = "https://deb.nodesource.com/setup_lts.x"
+PI_PACKAGE = "@earendil-works/pi-coding-agent"
 
 
 def _major(context: StepContext) -> str:
@@ -59,10 +60,13 @@ def install_node(context: StepContext) -> None:
         )
 
 
-def _npm_global(context: StepContext, package: str) -> None:
+def _npm_global(context: StepContext, package: str, command: str | None = None) -> None:
+    """Install `package` and prove its launcher runs; `command` names the
+    launcher when it differs from the package."""
+    command = command or package
     tools.npm_install_g(context, package)
-    target = tools.local_bin(context) / package
-    tools.note_shadowed(context, package, target)
+    target = tools.local_bin(context) / command
+    tools.note_shadowed(context, command, target)
     tools.require_runs(context, target)
 
 
@@ -90,9 +94,18 @@ def install_ccusage(context: StepContext) -> None:
     _npm_global(context, "ccusage")
 
 
+def install_pi(context: StepContext) -> None:
+    # The Pi coding agent, whose command is not named after its package.
+    tools.require_command(context, "npm")
+    if not tools.announce(context, "pi", context.which("pi") is not None):
+        return
+    _npm_global(context, PI_PACKAGE, "pi")
+
+
 STEPS = (
     Step("install_node", install_node),
     Step("install_pyright", install_pyright),
     Step("install_bash_ls", install_bash_ls),
     Step("install_ccusage", install_ccusage),
+    Step("install_pi", install_pi),
 )
