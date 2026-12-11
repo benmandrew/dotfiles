@@ -71,7 +71,11 @@ ssh_files=()
 # fails on an empty list however the list came to be empty.
 while IFS= read -r -d '' template; do
     rendered="${out_dir}/$(printf '%s' "${template}" | tr '/ ' '__')"
-    if ! chezmoi --source . execute-template <"${template}" >"${rendered}" 2>"${rendered}.err"; then
+    # chezmoi reads the config template only on `chezmoi init`, and defines
+    # its prompt functions only there, so render it as init would.
+    init=""
+    [[ "${template}" == home/.chezmoi.toml.tmpl ]] && init="--init"
+    if ! chezmoi --source . execute-template ${init:+"${init}"} <"${template}" >"${rendered}" 2>"${rendered}.err"; then
         printf 'render failed: %s\n' "${template}" >&2
         sed 's/^/    /' "${rendered}.err" >&2
         status=1
