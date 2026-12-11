@@ -48,6 +48,8 @@ set-option -sa terminal-features 'xterm-256color:RGB:extkeys:hyperlinks'
 set-option -sa terminal-features 'xterm-ghostty:RGB:extkeys:hyperlinks'
 set-option -g focus-events on
 set -g extended-keys on
+# CSI u, the form Pi and most newer TUIs parse; the default is xterm's modifyOtherKeys.
+set -s extended-keys-format csi-u
 
 # forward OSC 7 (cwd) escape sequences to the outer terminal so it can track
 # the pane's cwd through tmux — needed for SSH sessions, where the terminal
