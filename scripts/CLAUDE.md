@@ -16,7 +16,7 @@ Steps are *idempotent*: they skip a tool already present and upgrade only under 
 
 **Pin versions.** Tags in `pins.sh` are spelled exactly as upstream publishes them, one `NAME_VERSION="value"` line each with no expansion and no trailing comment, since `installer/pins.py` parses the file. `BTOP_VERSION` holds at 1.4.4, since later releases need GNU Compiler Collection (GCC) 14 and jammy ships GCC 11. Obsidian on Linux uses `desktop_version`, since the newest release can be Android-only.
 
-**Pin the system toolchain.** Source builds use `SYSTEM_PATH` and the `/usr/bin` compilers, since the direnv devShell's nix gcc wrapper cannot see `/usr/include`.
+**Pin the system toolchain.** Source builds use `SYSTEM_PATH` and the `/usr/bin` compilers, since the direnv devShell's nix gcc wrapper cannot see `/usr/include`. `cargo install` also drops `SDKROOT`, `DEVELOPER_DIR` and every `NIX_` variable, which `/usr/bin/cc` follows into `/nix/store`, and vendors libgit2, so eza links nothing from Homebrew.
 
 **Take cargo tools prebuilt.** Fall back to `cargo install --locked` only where upstream publishes no binary; `--locked` stops eza's `palette` pin breaking. Prefer *musl*, since gnu builds need a newer glibc than Ubuntu 22.04 ships. A copy in `~/.cargo/bin` counts as absent, as `verify-install.sh` searches there first.
 

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .. import brew, pins, release, tools
 from ..runner import Step, StepContext, StepFailed
+from .builds import SYSTEM_PATH
 
 MUSL_X86 = "x86_64-unknown-linux-musl"
 MUSL_ARM = "aarch64-unknown-linux-musl"
@@ -195,6 +196,27 @@ SYSTEM_COMPLETION_DIRS = (
 
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
+# What a shell can set to steer a C compile or link away from the system
+# toolchain; _source_build_env says why each goes. Every NIX_ variable goes too.
+_TOOLCHAIN_VARIABLES = frozenset(
+    {
+        "AR",
+        "CC",
+        "CFLAGS",
+        "CPATH",
+        "CPPFLAGS",
+        "CXX",
+        "CXXFLAGS",
+        "DEVELOPER_DIR",
+        "LD",
+        "LDFLAGS",
+        "LIBRARY_PATH",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "PKG_CONFIG_PATH",
+        "SDKROOT",
+    }
+)
+
 
 def _triple(context: StepContext, tool: CargoTool) -> str | None:
     """The best triple `tool` publishes for this machine, or None for a source build."""
@@ -226,9 +248,41 @@ def _installed_version(context: StepContext, command: str) -> str:
     return found.group() if found else ""
 
 
+def _source_build_env(context: StepContext, cargo: str) -> dict[str, str]:
+    """The environment for `cargo install`, with no toolchain but the system's.
+
+    A source build used to take whatever the shell offered, and the eza it
+    left on macOS linked two libraries from other package managers. One was
+    Homebrew's libgit2, found by pkg-config. On 11 December 2026 an upgrade
+    moved llhttp to 9.5 and left libgit2 linked to the 9.4 it deleted, and eza
+    died at the dynamic loader. The other was a libiconv from /nix/store, which a nix
+    garbage collection would delete: direnv loads this repo's flake in a shell
+    sat in it, whose stdenv points SDKROOT and DEVELOPER_DIR at a nix SDK, and
+    /usr/bin/cc follows those whatever PATH says. So the build runs on the
+    pruned PATH builds.py uses, without the variables through which a dev
+    shell reaches cc, and with libgit2 vendored. The eza this builds links
+    only /usr/lib and system frameworks.
+    """
+    env = {
+        name: value
+        for name, value in context.env.items()
+        if name not in _TOOLCHAIN_VARIABLES and not name.startswith("NIX_")
+    }
+    env["PATH"] = f"{Path(cargo).parent}:{SYSTEM_PATH}"
+    env["LIBGIT2_NO_PKG_CONFIG"] = "1"
+    return env
+
+
 def _install_from_source(context: StepContext, tool: CargoTool) -> None:
     tools.load_cargo_env(context)
-    tools.require_command(context, "cargo")
+    cargo = context.which("cargo")
+    if cargo is None:
+        raise tools.missing_command(context, "cargo")
+    cargo_home = context.env.get("CARGO_HOME") or str(context.home / ".cargo")
+    built = Path(cargo_home) / "bin" / tool.command
+    # cargo skips a crate whose version is already installed, even when the
+    # binary no longer runs, so only --force rebuilds a broken one.
+    force = built.exists() and context.probe([str(built), *_probe(tool.command)])[0] != 0
     # --locked builds against the dependency versions the crate was published
     # with, taken from the Cargo.lock it ships, rather than re-resolving every
     # dependency to the newest semver-compatible release. eza is what made this
@@ -241,9 +295,8 @@ def _install_from_source(context: StepContext, tool: CargoTool) -> None:
     # 0.7.5 with palette_derive 0.7.6, and `cargo install eza --locked` then
     # builds in 43s. Every crate installed through here ships a Cargo.lock,
     # which is what --locked needs.
-    context.run(["cargo", "install", "--locked", tool.crate or tool.command])
-    cargo_home = context.env.get("CARGO_HOME") or str(context.home / ".cargo")
-    built = Path(cargo_home) / "bin" / tool.command
+    command = ["cargo", "install", "--locked", *(["--force"] if force else [])]
+    context.run([*command, tool.crate or tool.command], env=_source_build_env(context, cargo))
     tools.note_shadowed(context, tool.command, built)
     tools.require_runs(context, built, *_probe(tool.command))
 

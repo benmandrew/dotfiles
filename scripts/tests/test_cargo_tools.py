@@ -191,6 +191,28 @@ class SourceBuildTest(CargoToolCase):
         # The steps that follow see cargo's directory too.
         self.assertTrue(self.env["PATH"].startswith(f"{cargo_bin}:"))
 
+    def test_no_toolchain_but_the_system(self) -> None:
+        self.fake("cargo", FAKE_CARGO + 'env >"$HOME/cargo-env"\n')
+        self.env.update({"SDKROOT": "/nix/store/sdk", "NIX_CC": "/nix/store/cc", "CC": "clang"})
+        self.assertTrue(self.run_step(STEPS["install_eza"], system="Darwin", machine="arm64"))
+        seen = dict(
+            line.split("=", 1) for line in (self.home / "cargo-env").read_text().splitlines()
+        )
+        self.assertEqual(seen["PATH"], f"{self.bin}:/usr/local/bin:/usr/bin:/bin")
+        self.assertEqual(seen["LIBGIT2_NO_PKG_CONFIG"], "1")
+        self.assertFalse({"SDKROOT", "NIX_CC", "CC"} & set(seen))
+        # The steps that follow keep the shell's environment.
+        self.assertEqual(self.env["SDKROOT"], "/nix/store/sdk")
+
+    def test_a_broken_build_is_forced(self) -> None:
+        # cargo would otherwise say the version is installed and stop there.
+        self.fake("cargo", FAKE_CARGO.replace("$3", "eza"))
+        self.fake("eza", "#!/bin/sh\nexit 134\n", self.home / ".cargo/bin")
+        self.assertTrue(
+            self.run_step(STEPS["install_eza"], upgrade=True, system="Darwin", machine="arm64")
+        )
+        self.assertEqual(self.called(), ["cargo install --locked --force eza"])
+
     def test_no_cargo(self) -> None:
         self.assertFalse(self.run_step(STEPS["install_eza"], system="Darwin", machine="arm64"))
         self.assertIn(
