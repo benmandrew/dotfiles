@@ -28,8 +28,8 @@ unusual vocabulary. Check the shape, not the word list.
 7. **No symmetric closers.** "Not because it was hard, but because it was tedious."
 8. **No self-labelling.** "To be clear", "It's worth noting", "Importantly", "In essence".
 9. **One em-dash per paragraph, maximum.**
-10. **Never these words**: *utilize, delve, leverage, robust, seamless, powerful, game-changing,
-    at its core, fundamentally, essentially, ultimately*.
+10. **Never these words**:
+    *{{ range $i, $e := .ai_isms }}{{ if $i }}, {{ end }}{{ $e.word }}{{ end }}*.
 11. **British spelling**: *colour, realise, optimise, behaviour, analyse.*
 12. **No hedges**: *I think, I believe, perhaps, seems, arguably*. Say the thing, or say you
     could not determine it.
@@ -48,7 +48,7 @@ Prefer delegating to the `voice` subagent, which reads the full spec itself.
 
 Writing it inline instead means reading `~/.claude/VOICE.md` first — that absolute path, not the
 working directory — and following it. Read it every time; do not write from memory of a previous
-session. It carries the mode choice (write-up vs explainer), the sentence-length targets, the
+session. It carries the mode choice (write-up, explainer or academic), the sentence-length targets, the
 italic/bold rules, and the full banned-construction list.
 
 Tier 2 never applies to code, identifiers, or commit subject lines.

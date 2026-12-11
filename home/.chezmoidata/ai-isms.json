@@ -1,0 +1,15 @@
+{
+  "ai_isms": [
+    {"word": "utilize", "pattern": "\\butili[sz]", "added": "2026-07-09", "source": "manual"},
+    {"word": "delve", "added": "2026-07-09", "source": "manual"},
+    {"word": "leverage", "added": "2026-07-09", "source": "manual"},
+    {"word": "robust", "added": "2026-07-09", "source": "manual"},
+    {"word": "seamless", "added": "2026-07-09", "source": "manual"},
+    {"word": "powerful", "added": "2026-07-09", "source": "manual"},
+    {"word": "game-changing", "pattern": "\\bgame-chang", "added": "2026-07-09", "source": "manual"},
+    {"word": "at its core", "added": "2026-07-09", "source": "manual"},
+    {"word": "fundamentally", "added": "2026-07-09", "source": "manual"},
+    {"word": "essentially", "added": "2026-07-09", "source": "manual"},
+    {"word": "ultimately", "added": "2026-07-09", "source": "manual"}
+  ]
+}
