@@ -1,0 +1,29 @@
+{{- /*
+  The endpoint comes from machine-local chezmoi data and the key from the
+  system keyring, which Pi reads per request, so neither enters this repo.
+  .chezmoiignore skips the file where the endpoint is blank.
+  The gateway takes the key in api-key, not as a bearer token. gpt-6-luna
+  needs openai-responses: chat completions rejects tools with reasoning.
+*/ -}}
+{{- $endpoint := get . "nebulaone_endpoint" | default "" | trimSuffix "/" -}}
+{{- $key := "!secret-tool lookup service nebulaone" -}}
+{{- if eq .chezmoi.os "darwin" -}}
+{{-   $key = "!security find-generic-password -s nebulaone -w" -}}
+{{- end -}}
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "nebulaone": {
+      "name": "NebulaONE",
+      "baseUrl": {{ printf "%s/openai/v1" $endpoint | toJson }},
+      "api": "openai-responses",
+      "apiKey": {{ $key | toJson }},
+      "headers": {
+        "api-key": {{ $key | toJson }}
+      },
+      "models": [
+        { "id": "gpt-6-luna", "reasoning": true }
+      ]
+    }
+  }
+}

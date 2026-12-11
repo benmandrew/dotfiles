@@ -14,3 +14,8 @@
 
 [interpreters.sh]
     command = "/bin/bash"
+
+# Machine-local data, asked once and kept in ~/.config/chezmoi/chezmoi.toml,
+# outside this public repo. A blank answer leaves the feature off.
+[data]
+    nebulaone_endpoint = {{ promptStringOnce . "nebulaone_endpoint" "NebulaONE endpoint URL (blank to skip)" | quote }}

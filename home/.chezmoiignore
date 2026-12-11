@@ -17,3 +17,6 @@ Library/LaunchAgents
 .local/libexec/claude-capped
 {{ end }}
 .config/*/CLAUDE.md
+{{ if not (get . "nebulaone_endpoint") }}
+.pi/agent/models.json
+{{ end }}
