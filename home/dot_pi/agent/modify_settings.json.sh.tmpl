@@ -1,0 +1,63 @@
+#!/bin/sh
+# Pi writes settings.json itself (lastChangelogVersion, /settings, the model
+# and thinking-level pickers), so chezmoi manages a subset of keys: the current
+# file arrives on stdin, the keys below are merged over it, and the result
+# replaces it. Keys Pi writes for itself, such as defaultProvider and
+# defaultModel, stay per machine. Same shape as the Claude Code script in
+# .chezmoitemplates/claude-settings-modify.sh.tmpl, minus its seeding and hooks
+# handling.
+set -eu
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+cat >"$tmpdir/current"
+
+{{- /* Pi's bash tool runs the platform's default shell, which is fish, the
+       login shell, and not POSIX. As for Claude Code's CLAUDE_CODE_SHELL, use
+       bash: on Linux the claude-capped wrapper, which runs each command under
+       the memory cap of jobs-claude.slice, and on macOS the nix profile's bash
+       ahead of /bin/bash, which is 3.2. */ -}}
+{{- $nixBash := joinPath .chezmoi.homeDir ".nix-profile/bin/bash" -}}
+{{- $shell := "/bin/bash" -}}
+{{- if eq .chezmoi.os "linux" -}}
+{{-   $shell = joinPath .chezmoi.homeDir ".local/libexec/claude-capped/bash" -}}
+{{- else if stat $nixBash -}}
+{{-   $shell = $nixBash -}}
+{{- end }}
+# theme names home/dot_pi/agent/themes/hacktober.json.
+cat >"$tmpdir/managed" <<'CHEZMOI_MANAGED_SETTINGS'
+{
+  "theme": "hacktober",
+  "hideThinkingBlock": true,
+  "shellPath": {{ $shell | quote }},
+  "quietStartup": "header",
+  "collapseChangelog": true
+}
+CHEZMOI_MANAGED_SETTINGS
+
+# Whatever this prints replaces settings.json, so a path that cannot merge
+# hands back the file it was given.
+keep_current() {
+    echo "pi-settings: $1; leaving settings.json unchanged" >&2
+    cat "$tmpdir/current"
+    exit 0
+}
+
+if ! grep -q '[^[:space:]]' "$tmpdir/current"; then
+    cat "$tmpdir/managed"
+    exit 0
+fi
+
+command -v jq >/dev/null 2>&1 || keep_current "jq not found"
+
+if jq -n --slurpfile cur "$tmpdir/current" --slurpfile man "$tmpdir/managed" '
+    if ($cur | length) != 1 then error("expected one JSON value") else . end
+    | ($cur[0] // {}) as $c
+    | if ($c | type) != "object" then error("not a JSON object") else . end
+    | $c * $man[0]
+' >"$tmpdir/merged" 2>/dev/null; then
+    cat "$tmpdir/merged"
+else
+    keep_current "settings.json is not a JSON object"
+fi
