@@ -1,0 +1,12 @@
+# Prose the user wrote, which `ai-isms` scores model samples against and takes
+# its prompts from. One glob per line, relative to $HOME; a line starting with !
+# excludes. A machine with none of these files gets no timer.
+projects/writing/site/src/_posts/**/*.md
+# Written by someone else.
+!projects/writing/site/src/_posts/**/*floating-point*
+projects/writing/peredur-journal/main.tex
+projects/writing/peredur-journal/abstract.tex
+projects/writing/peredur-journal/paper/**/*.tex
+!projects/writing/peredur-journal/paper/generated/*
+!projects/writing/peredur-journal/paper/figure-styles.tex
+projects/voice-file/writing/abz*.md

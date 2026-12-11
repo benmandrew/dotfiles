@@ -1,0 +1,11 @@
+[Unit]
+Description=Propose changes to the AI-ism ban in the voice spec
+
+[Service]
+Type=oneshot
+# The timer's environment has no login PATH: name where claude, chezmoi and
+# python3 live.
+Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/ai-isms run
+Slice=jobs.slice
+Nice=10

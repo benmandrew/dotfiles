@@ -1,5 +1,11 @@
+{{ if ne .chezmoi.hostname .ai_isms_host }}
+Library/LaunchAgents/local.ai-isms.plist
+.config/systemd/user/ai-isms.service
+.config/systemd/user/ai-isms.timer
+{{ end }}
 {{ if ne .chezmoi.os "darwin" }}
 Library/Application Support/Code/User/settings.json
+Library/LaunchAgents
 {{ end }}
 {{ if ne .chezmoi.os "linux" }}
 .config/Code/User/settings.json

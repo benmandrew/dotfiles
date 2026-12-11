@@ -1,0 +1,741 @@
+#!/usr/bin/env python3
+"""Keep the AI-ism ban in the voice spec in step with the prose of current models.
+
+The ban lives in home/.chezmoidata/ai-isms.json in the chezmoi source, which
+VOICE.md and the voice output style render their word lists from. `run` finds
+changes to propose, and `review` asks before applying any of them, since a
+false positive bans an ordinary word from everything written with Claude.
+
+`run` asks each current Claude model, through the model aliases of the claude
+CLI, for prose on the topics of the user's own posts and papers. The prompts are
+built from the titles in the corpus that ~/.config/ai-isms/corpus names, and
+every call leaves out the user's settings, CLAUDE.md, output style and hooks, so
+the samples carry no voice spec. Words and phrases are then scored against that
+corpus with a log-odds ratio under an informative Dirichlet prior (Monroe,
+Colaresi and Quinn, 2008, "Fightin' Words"). A candidate must score high, appear
+under a quarter of the run's prompts and in several models, and be close to
+absent from the corpus, so a word the user writes is never proposed. Spread
+across prompts is what separates a habit from a topic: in the first full run
+(32 samples, 38,148 words) the highest z-scores went to words such as
+"geometry" from 3 to 6 rendering prompts, while "matters" and "roughly" came
+from 14 and 12.
+
+An entry already on the list that scores low for STALE_RUNS runs in a row is
+proposed for removal, so the list does not only grow.
+
+`run` also fetches Wikipedia's "Signs of AI writing" page and lists the
+sections that changed since the last review. Frequency scoring finds words; that
+page names sentence shapes, which need a rule written by hand in VOICE.md.tmpl.
+
+The monthly timer (launchd on macOS, systemd on Linux) runs `ai-isms run`,
+which ends in a desktop notification when something awaits review.
+
+Usage:
+    ai-isms run [--per-model N] [--models fable,opus,...] [--skip-wiki]
+    ai-isms review
+    ai-isms status
+    ai-isms corpus
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime
+import fcntl
+import fnmatch
+import json
+import math
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+# Aliases, so a new release is sampled without an edit here. The CLI reports
+# the model each alias resolved to, and every sample records it.
+MODELS = ("fable", "opus", "sonnet", "haiku")
+PER_MODEL = 8
+SYSTEM_PROMPT = "You are a helpful assistant."
+CALL_TIMEOUT = 900
+
+Z_ADD = 2.0  # z-score a new candidate must reach
+Z_KEEP = 2.0  # z-score below which an entry counts as stale for this run
+MIN_PROMPT_SHARE = 0.25  # share of the run's prompts a candidate must appear under
+MIN_PROMPTS = 3  # and never fewer than this many
+MIN_MODELS = 2  # distinct models a candidate must appear in
+MAX_USER_COUNT = 1  # uses in the corpus above which a word is the user's own
+STALE_RUNS = 3
+MAX_CANDIDATES = 25
+MAX_NGRAM = 3
+KEEP_RUNS = 3  # sample directories kept on disk
+
+WIKI_URL = "https://en.wikipedia.org/w/index.php?title=Wikipedia:Signs_of_AI_writing&action=raw"
+USER_AGENT = "ai-isms/1.0 (personal style checker)"
+
+HOME = Path.home()
+STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "ai-isms"
+CORPUS_LIST = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "ai-isms" / "corpus"
+DATA_RELATIVE = Path(".chezmoidata") / "ai-isms.json"
+APPLY_TARGETS = (HOME / ".claude" / "VOICE.md", HOME / ".claude" / "output-styles" / "voice.md")
+
+_STOPWORDS_TEXT = """a about above after again against all am an and any are as at be because been
+    before being below between both but by can could did do does doing down during each
+    few for from further had has have having he her here hers herself him himself his how
+    i if in into is it its itself just me more most my myself no nor not now of off on
+    once only or other our ours ourselves out over own same she should so some such than
+    that the their theirs them themselves then there these they this those through to too
+    under until up very was we were what when where which while who whom why will with
+    would you your yours yourself yourselves s t don't it's isn't can't won't let's"""
+STOPWORDS = frozenset(_STOPWORDS_TEXT.split())
+
+
+# Text cleaning ---------------------------------------------------------------
+
+
+def clean_markdown(text: str) -> str:
+    """Return the prose of a Markdown document, without code, maths or markup."""
+    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+    text = re.sub(r"^(```|~~~).*?^\1", "", text, flags=re.S | re.M)
+    text = re.sub(r"\{%.*?%\}|\{\{.*?\}\}", " ", text, flags=re.S)
+    text = re.sub(r"\$\$.*?\$\$|\$[^$\n]+\$", " ", text, flags=re.S)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"`[^`\n]*`", " ", text)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[\^[^\]]*\]:?", " ", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    return text
+
+
+_TEX_DROP_ENVS = (
+    "figure|figure\\*|table|table\\*|algorithm|lstlisting|verbatim|equation\\*?"
+    "|align\\*?|tikzpicture|tabular|minted"
+)
+_TEX_REF_COMMANDS = (
+    "cite[a-z]*|[cC]ref|ref|eqref|autoref|label|input|include|usepackage|documentclass"
+    "|bibliography[a-z]*|url|href|includegraphics|newcommand|renewcommand|definecolor"
+)
+
+
+def clean_latex(text: str) -> str:
+    """Return the prose of a LaTeX file, without comments, maths or commands."""
+    text = re.sub(r"(?<!\\)%.*", "", text)
+    text = re.sub(rf"\\begin\{{({_TEX_DROP_ENVS})\}}.*?\\end\{{\1\}}", " ", text, flags=re.S)
+    text = re.sub(r"\$\$.*?\$\$|\$[^$]*\$|\\\[.*?\\\]|\\\(.*?\\\)", " ", text, flags=re.S)
+    text = re.sub(rf"\\({_TEX_REF_COMMANDS})\*?(\[[^\]]*\])*(\{{[^}}]*\}})*", " ", text)
+    text = re.sub(r"\\[a-zA-Z@]+\*?(\[[^\]]*\])?", " ", text)
+    text = re.sub(r"[{}~]", " ", text)
+    return text
+
+
+def clean(path: Path) -> str:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return clean_latex(text) if path.suffix == ".tex" else clean_markdown(text)
+
+
+# Tokens and n-grams ----------------------------------------------------------
+
+_WORD = re.compile(r"[a-z]+(?:['-][a-z]+)*")
+_SEGMENT = re.compile(r"[.!?;:()\[\]\n\u2014\u2013\"]+")
+
+
+def segments(text: str) -> Iterator[list[str]]:
+    """Yield the words of each clause, so no n-gram crosses a sentence."""
+    text = text.lower().replace("\u2019", "'").replace("\u2018", "'")
+    for part in _SEGMENT.split(text):
+        words = _WORD.findall(part)
+        if words:
+            yield words
+
+
+def ngrams(text: str, max_n: int = MAX_NGRAM) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for words in segments(text):
+        for n in range(1, max_n + 1):
+            for i in range(len(words) - n + 1):
+                counts[" ".join(words[i : i + n])] += 1
+    return counts
+
+
+def order(gram: str) -> int:
+    return gram.count(" ") + 1
+
+
+def is_eligible(gram: str) -> bool:
+    words = gram.split()
+    if all(w in STOPWORDS for w in words):
+        return False
+    return not (len(words) == 1 and len(gram) < 3)
+
+
+# Scoring ---------------------------------------------------------------------
+
+
+def log_odds_z(
+    y_a: float, n_a: float, y_b: float, n_b: float, alpha: float, alpha0: float
+) -> float:
+    """z-score of the log-odds ratio of a word in corpus a against corpus b.
+
+    alpha is the word's prior count and alpha0 the prior's total; with a prior
+    drawn from both corpora together this is the informative Dirichlet prior of
+    Monroe, Colaresi and Quinn (2008). The prior count has a floor of 0.5, so
+    a word absent from both corpora scores close to 0 in place of failing.
+    """
+    alpha = max(alpha, 0.5)
+    a = y_a + alpha
+    b = y_b + alpha
+    delta = math.log(a / (n_a + alpha0 - a)) - math.log(b / (n_b + alpha0 - b))
+    return delta / math.sqrt(1 / a + 1 / b)
+
+
+def entry_regex(entry: dict[str, Any]) -> re.Pattern[str]:
+    """The pattern that counts an entry's uses, from its own `pattern` or its word.
+
+    A single word matches its inflections: a trailing e is dropped before the
+    wildcard, so "leverage" matches "leveraging".
+    """
+    if entry.get("pattern"):
+        return re.compile(entry["pattern"], re.I)
+    word = str(entry["word"]).lower()
+    if " " in word or "-" in word:
+        return re.compile(rf"\b{re.escape(word)}\b", re.I)
+    stem = word[:-1] if word.endswith("e") and len(word) > 4 else word
+    return re.compile(rf"\b{re.escape(stem)}\w*", re.I)
+
+
+class Sample:
+    def __init__(self, model: str, alias: str, prompt: str, text: str) -> None:
+        self.model = model
+        self.alias = alias
+        self.prompt = prompt
+        self.text = clean_markdown(text)
+        self.grams = ngrams(self.text)
+
+
+def find_candidates(
+    samples: list[Sample],
+    user: Counter[str],
+    entries: list[dict[str, Any]],
+    rejected: Iterable[str],
+) -> list[dict[str, Any]]:
+    """Words and phrases the samples overuse that the user's corpus lacks."""
+    model_counts: Counter[str] = Counter()
+    prompts: dict[str, set[str]] = {}
+    models: dict[str, set[str]] = {}
+    docs: Counter[str] = Counter()
+    for sample in samples:
+        model_counts.update(sample.grams)
+        for gram in sample.grams:
+            docs[gram] += 1
+            prompts.setdefault(gram, set()).add(sample.prompt)
+            models.setdefault(gram, set()).add(sample.model)
+
+    totals_a: Counter[int] = Counter()
+    totals_b: Counter[int] = Counter()
+    for gram, count in model_counts.items():
+        totals_a[order(gram)] += count
+    for gram, count in user.items():
+        totals_b[order(gram)] += count
+
+    patterns = [entry_regex(e) for e in entries]
+    skip = set(rejected)
+    min_prompts = max(MIN_PROMPTS, math.ceil(MIN_PROMPT_SHARE * len({s.prompt for s in samples})))
+    found: list[dict[str, Any]] = []
+    for gram, y_a in model_counts.items():
+        y_b = user.get(gram, 0)
+        if y_b > MAX_USER_COUNT or gram in skip or not is_eligible(gram):
+            continue
+        if len(prompts[gram]) < min_prompts or len(models[gram]) < MIN_MODELS:
+            continue
+        if any(p.search(gram) for p in patterns):
+            continue
+        n = order(gram)
+        z = log_odds_z(y_a, totals_a[n], y_b, totals_b[n], y_a + y_b, totals_a[n] + totals_b[n])
+        if z >= Z_ADD:
+            found.append(
+                {
+                    "word": gram,
+                    "z": round(z, 2),
+                    "count": y_a,
+                    "samples": docs[gram],
+                    "prompts": len(prompts[gram]),
+                    "models": sorted(models[gram]),
+                    "user_count": y_b,
+                }
+            )
+    return prune(sorted(found, key=lambda c: -c["z"]))[:MAX_CANDIDATES]
+
+
+def prune(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop a phrase that contains a shorter candidate, which already explains it."""
+    kept: list[dict[str, Any]] = []
+    shorter = sorted(candidates, key=lambda c: order(c["word"]))
+    for cand in shorter:
+        padded = f" {cand['word']} "
+        if not any(f" {k['word']} " in padded for k in kept):
+            kept.append(cand)
+    return sorted(kept, key=lambda c: -c["z"])
+
+
+def score_entries(
+    samples: list[Sample], user_text: str, entries: list[dict[str, Any]]
+) -> dict[str, float]:
+    """z-score of each entry's uses in the samples against the user's corpus."""
+    sample_text = "\n".join(s.text for s in samples)
+    n_a = sum(len(w) for w in segments(sample_text))
+    n_b = sum(len(w) for w in segments(user_text))
+    scores: dict[str, float] = {}
+    for entry in entries:
+        pattern = entry_regex(entry)
+        y_a = len(pattern.findall(sample_text))
+        y_b = len(pattern.findall(user_text))
+        scores[entry["word"]] = round(log_odds_z(y_a, n_a, y_b, n_b, y_a + y_b, n_a + n_b), 2)
+    return scores
+
+
+def context(samples: list[Sample], gram: str, width: int = 70) -> str:
+    pattern = re.compile(r"\b" + r"\W+".join(map(re.escape, gram.split())) + r"\b", re.I)
+    for sample in samples:
+        match = pattern.search(sample.text)
+        if match:
+            start = max(0, match.start() - width)
+            snippet = sample.text[start : match.end() + width]
+            return " ".join(snippet.split())
+    return ""
+
+
+# Wikipedia -------------------------------------------------------------------
+
+
+def wiki_sections(text: str) -> dict[str, str]:
+    """Map each section's heading path ("Parent > Child") to its body."""
+    heading = re.compile(r"^(=+)\s*(.*?)\s*\1\s*$")
+    stack: list[tuple[int, str]] = []
+    sections: dict[str, list[str]] = {"(lead)": []}
+    current = "(lead)"
+    for line in text.splitlines():
+        match = heading.match(line)
+        if match:
+            level = len(match.group(1))
+            title = re.sub(r"<[^>]+>", "", match.group(2)).strip()
+            stack = [(lv, t) for lv, t in stack if lv < level] + [(level, title)]
+            current = " > ".join(t for _, t in stack)
+            sections.setdefault(current, [])
+        else:
+            sections[current].append(line)
+    return {k: "\n".join(v) for k, v in sections.items()}
+
+
+def wiki_plain(line: str) -> str:
+    line = re.sub(r"<ref[^>]*/>|<ref[^>]*>.*?</ref>", "", line)
+    for _ in range(3):
+        line = re.sub(r"\{\{[^{}]*\}\}", "", line)
+    line = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]*)\]\]", r"\1", line)
+    line = re.sub(r"<[^>]+>|'''?", "", line)
+    return " ".join(line.split())
+
+
+def wiki_changes(old: str, new: str, max_lines: int = 15) -> list[dict[str, Any]]:
+    """Sections that are new or changed, with the lines each one gained."""
+    before = wiki_sections(old)
+    changes: list[dict[str, Any]] = []
+    for title, body in wiki_sections(new).items():
+        if before.get(title) == body:
+            continue
+        old_lines = set(before.get(title, "").splitlines())
+        added = [wiki_plain(ln) for ln in body.splitlines() if ln not in old_lines]
+        added = [ln for ln in added if len(ln) > 20][:max_lines]
+        if added:
+            changes.append({"section": title, "new": title not in before, "added": added})
+    return changes
+
+
+def fetch_wiki() -> str:
+    request = urllib.request.Request(WIKI_URL, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        body: bytes = response.read()
+    return body.decode("utf-8")
+
+
+# Corpus ----------------------------------------------------------------------
+
+
+def corpus_files() -> list[Path]:
+    """Files named by the corpus list: globs relative to $HOME, `!` to exclude."""
+    if not CORPUS_LIST.exists():
+        return []
+    includes: list[str] = []
+    excludes: list[str] = []
+    for raw in CORPUS_LIST.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        (excludes if line.startswith("!") else includes).append(line.lstrip("!"))
+    files: set[Path] = set()
+    for pattern in includes:
+        for path in HOME.glob(pattern):
+            rel = path.relative_to(HOME).as_posix()
+            if path.is_file() and not any(fnmatch.fnmatch(rel, ex) for ex in excludes):
+                files.add(path)
+    return sorted(files)
+
+
+def titles(files: list[Path]) -> list[str]:
+    """One prompt per corpus file that has a title."""
+    prompts: list[str] = []
+    for path in files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.suffix == ".tex":
+            match = re.search(r"\\title\{([^}]*)\}", text)
+            if match:
+                prompts.append(
+                    f'Write the introduction of a research paper titled "{match.group(1)}".'
+                )
+        else:
+            match = re.search(r"\A---\n.*?^title:\s*['\"]?(.*?)['\"]?\s*$", text, re.S | re.M)
+            if match:
+                prompts.append(f'Write a blog post titled "{match.group(1)}".')
+    return sorted(set(prompts))
+
+
+# Sampling --------------------------------------------------------------------
+
+
+def sample_once(alias: str, prompt: str, path: Path) -> str | None:
+    """Ask one model for prose and save it; return an error message on failure."""
+    workdir = STATE / "empty"
+    workdir.mkdir(parents=True, exist_ok=True)
+    command = [
+        "claude", "-p",
+        "--setting-sources", "",
+        "--system-prompt", SYSTEM_PROMPT,
+        "--tools", "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--output-format", "json",
+        "--model", alias,
+        prompt,
+    ]  # fmt: skip
+    try:
+        done = subprocess.run(
+            command, cwd=workdir, capture_output=True, text=True, timeout=CALL_TIMEOUT
+        )
+    except subprocess.TimeoutExpired:
+        return f"{alias}: timed out"
+    try:
+        result = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        return f"{alias}: exit {done.returncode}: {done.stderr.strip()[:200]}"
+    text = result.get("result") or ""
+    if result.get("is_error") or len(text.split()) < 100:
+        return f"{alias}: no usable text ({str(text)[:100]!r})"
+    model = next(iter(result.get("modelUsage") or {alias: None}))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"model": model, "alias": alias, "prompt": prompt, "text": text}))
+    tmp.replace(path)
+    return None
+
+
+def collect(run_id: str, models: list[str], per_model: int, prompts: list[str]) -> list[Sample]:
+    run_dir = STATE / "samples" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    jobs: list[tuple[str, str, Path]] = []
+    for alias in models:
+        chosen = random.Random(f"{run_id}-{alias}").sample(prompts, min(per_model, len(prompts)))
+        for i, prompt in enumerate(chosen):
+            path = run_dir / f"{alias}-{i}.json"
+            if not path.exists():
+                jobs.append((alias, prompt, path))
+    # Interleave the models, so each worker holds a different one.
+    jobs.sort(key=lambda job: (job[2].stem.rsplit("-", 1)[1], models.index(job[0])))
+    log(f"{len(jobs)} samples to collect in {run_dir}")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(models)) as pool:
+        for error in pool.map(lambda job: sample_once(*job), jobs):
+            if error:
+                log(f"sample failed: {error}")
+    samples = []
+    for path in sorted(run_dir.glob("*.json")):
+        data = json.loads(path.read_text())
+        samples.append(Sample(data["model"], data["alias"], data["prompt"], data["text"]))
+    return samples
+
+
+def prune_old_runs() -> None:
+    runs = sorted((STATE / "samples").glob("*"))
+    for old in runs[:-KEEP_RUNS]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+# State -----------------------------------------------------------------------
+
+
+def load_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def save_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+
+
+def data_path() -> Path:
+    source = subprocess.run(
+        ["chezmoi", "source-path"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    return Path(source) / DATA_RELATIVE
+
+
+def load_entries(path: Path) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = json.loads(path.read_text())["ai_isms"]
+    return entries
+
+
+def save_entries(path: Path, entries: list[dict[str, Any]]) -> None:
+    """Write one entry per line, so a review's diff shows one line per word."""
+    lines = ["    " + json.dumps(e, ensure_ascii=False, separators=(", ", ": ")) for e in entries]
+    body = ",\n".join(lines)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text('{\n  "ai_isms": [\n' + body + "\n  ]\n}\n")
+    tmp.replace(path)
+
+
+def log(message: str) -> None:
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{stamp}] {message}", file=sys.stderr, flush=True)
+
+
+def notify(message: str) -> None:
+    if sys.platform == "darwin":
+        script = f'display notification "{message}" with title "ai-isms"'
+        subprocess.run(["osascript", "-e", script], check=False)
+    elif shutil.which("notify-send"):
+        subprocess.run(["notify-send", "ai-isms", message], check=False)
+
+
+# Commands --------------------------------------------------------------------
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another run holds the lock")
+            return 1
+        return run(args)
+
+
+def run(args: argparse.Namespace) -> int:
+    files = corpus_files()
+    if not files:
+        log(f"no corpus: {CORPUS_LIST} names no files on this machine")
+        return 1
+    run_id = args.run_id or datetime.date.today().isoformat()
+    models = args.models.split(",") if args.models else list(MODELS)
+    user_text = "\n".join(clean(p) for p in files)
+    user = ngrams(user_text)
+    prompts = titles(files)
+    log(f"corpus: {len(files)} files, {sum(len(w) for w in segments(user_text))} words")
+
+    samples = collect(run_id, models, args.per_model, prompts)
+    planned = len(models) * min(args.per_model, len(prompts))
+    if len(samples) < planned / 2:
+        log(f"only {len(samples)} of {planned} samples; pending review left unchanged")
+        return 1
+
+    entries = load_entries(data_path())
+    rejected = load_json(STATE / "rejected.json", [])
+    candidates = find_candidates(samples, user, entries, rejected)
+    for cand in candidates:
+        cand["context"] = context(samples, cand["word"])
+
+    # Keyed by run, so re-scoring a run replaces its score in place of adding one.
+    history: dict[str, dict[str, float]] = load_json(STATE / "history.json", {})
+    scores = score_entries(samples, user_text, entries)
+    stale: list[dict[str, Any]] = []
+    for word, z in scores.items():
+        by_run = history.setdefault(word, {})
+        by_run[run_id] = z
+        history[word] = dict(sorted(by_run.items())[-STALE_RUNS:])
+        runs = list(history[word].values())
+        if len(runs) == STALE_RUNS and all(r < Z_KEEP for r in runs):
+            stale.append({"word": word, "z_history": runs})
+    save_json(STATE / "history.json", history)
+
+    wiki: list[dict[str, Any]] = []
+    if not args.skip_wiki:
+        try:
+            latest = fetch_wiki()
+        except OSError as error:
+            log(f"Wikipedia fetch failed: {error}")
+        else:
+            (STATE / "wiki-latest.txt").write_text(latest)
+            reviewed = STATE / "wiki-reviewed.txt"
+            if not reviewed.exists():
+                reviewed.write_text(latest)
+                log("Wikipedia baseline saved; later runs report its changes")
+            wiki = wiki_changes(reviewed.read_text(), latest)
+
+    words = sum(len(w) for s in samples for w in segments(s.text))
+    pending = {
+        "run": run_id,
+        "samples": len(samples),
+        "words": words,
+        "models": sorted({s.model for s in samples}),
+        "add": candidates,
+        "remove": stale,
+        "wiki": wiki,
+    }
+    save_json(STATE / "pending.json", pending)
+    prune_old_runs()
+    total = len(candidates) + len(stale) + len(wiki)
+    log(f"{len(candidates)} to add, {len(stale)} to remove, {len(wiki)} Wikipedia sections")
+    if total:
+        notify(f"{total} changes to review. Run ai-isms review.")
+    return 0
+
+
+def ask(question: str, choices: str) -> str:
+    while True:
+        answer = input(f"{question} [{'/'.join(choices)}] ").strip().lower()
+        if answer in choices:
+            return answer
+
+
+def cmd_review(_: argparse.Namespace) -> int:
+    pending = load_json(STATE / "pending.json", None)
+    if not pending:
+        print("Nothing to review.")
+        return 0
+    path = data_path()
+    entries = load_entries(path)
+    rejected: list[str] = load_json(STATE / "rejected.json", [])
+    history: dict[str, dict[str, float]] = load_json(STATE / "history.json", {})
+    print(
+        f"Run {pending['run']}: {pending['samples']} samples, {pending['words']} words, "
+        f"from {', '.join(pending['models'])}.\n"
+    )
+    print("y bans it, n never proposes it again, s leaves it for the next review.\n")
+    left: list[dict[str, Any]] = []
+    changed = False
+    for cand in pending["add"]:
+        print(
+            f"\u201c{cand['word']}\u201d  z {cand['z']}, {cand['count']} uses in "
+            f"{cand['samples']} samples, {cand['prompts']} prompts, "
+            f"{len(cand['models'])} models; you: {cand['user_count']}"
+        )
+        if cand.get("context"):
+            print(f"    \u2026{cand['context']}\u2026")
+        answer = ask("Ban it?", "yns")
+        if answer == "y":
+            entries.append(
+                {
+                    "word": cand["word"],
+                    "added": datetime.date.today().isoformat(),
+                    "source": "frequency",
+                    "evidence": f"run {pending['run']}: z {cand['z']}, "
+                    f"{cand['samples']} of {pending['samples']} samples",
+                }
+            )
+            changed = True
+        elif answer == "n":
+            rejected.append(cand["word"])
+        else:
+            left.append(cand)
+
+    kept_stale: list[dict[str, Any]] = []
+    for item in pending["remove"]:
+        print(
+            f"\u201c{item['word']}\u201d has scored below z {Z_KEEP} for {STALE_RUNS} runs: "
+            f"{', '.join(map(str, item['z_history']))}"
+        )
+        answer = ask("Lift the ban?", "yns")
+        if answer == "y":
+            entries = [e for e in entries if e["word"] != item["word"]]
+            history.pop(item["word"], None)
+            changed = True
+        elif answer == "n":
+            history.pop(item["word"], None)
+        else:
+            kept_stale.append(item)
+
+    wiki_left = pending["wiki"]
+    if wiki_left:
+        print("\nChanged sections of Wikipedia's \u201cSigns of AI writing\u201d:")
+        for change in wiki_left:
+            print(f"\n== {change['section']}{' (new)' if change['new'] else ''}")
+            for line in change["added"]:
+                print(f"  + {line}")
+        print("\nA new sentence shape needs a rule written by hand in VOICE.md.tmpl.")
+        if ask("Mark these sections as read?", "yn") == "y":
+            latest = STATE / "wiki-latest.txt"
+            if latest.exists():
+                shutil.copyfile(latest, STATE / "wiki-reviewed.txt")
+            wiki_left = []
+
+    save_json(STATE / "rejected.json", sorted(set(rejected)))
+    save_json(STATE / "history.json", history)
+    pending.update(add=left, remove=kept_stale, wiki=wiki_left)
+    if left or kept_stale or wiki_left:
+        save_json(STATE / "pending.json", pending)
+    else:
+        (STATE / "pending.json").unlink()
+
+    if changed:
+        save_entries(path, entries)
+        subprocess.run(["chezmoi", "apply", *map(str, APPLY_TARGETS)], check=True)
+        print(f"\nUpdated {path} and applied the spec. Commit the change when ready.")
+    return 0
+
+
+def cmd_status(_: argparse.Namespace) -> int:
+    pending = load_json(STATE / "pending.json", None)
+    if not pending:
+        print("Nothing to review.")
+        return 0
+    print(
+        f"Run {pending['run']}: {len(pending['add'])} to add, {len(pending['remove'])} to "
+        f"remove, {len(pending['wiki'])} Wikipedia sections. Run ai-isms review."
+    )
+    return 0
+
+
+def cmd_corpus(_: argparse.Namespace) -> int:
+    files = corpus_files()
+    for path in files:
+        print(path)
+    return 0 if files else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_parser = sub.add_parser("run", help="sample current models and propose changes")
+    run_parser.add_argument("--per-model", type=int, default=PER_MODEL)
+    run_parser.add_argument("--models", help=f"comma-separated aliases (default {MODELS})")
+    run_parser.add_argument("--run-id", help="resume or re-score a run (default: today)")
+    run_parser.add_argument("--skip-wiki", action="store_true")
+    run_parser.set_defaults(func=cmd_run)
+    sub.add_parser("review", help="accept or reject proposed changes").set_defaults(func=cmd_review)
+    sub.add_parser("status", help="summarise what awaits review").set_defaults(func=cmd_status)
+    sub.add_parser("corpus", help="list the corpus files").set_defaults(func=cmd_corpus)
+    args = parser.parse_args()
+    result: int = args.func(args)
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

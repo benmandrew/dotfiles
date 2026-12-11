@@ -1,0 +1,29 @@
+{{ if eq .chezmoi.hostname .ai_isms_host }}#!/bin/bash
+# Load the monthly ai-isms job on the one machine ai_isms_host names in
+# .chezmoidata.yaml; elsewhere this renders empty and chezmoi skips it. The
+# corpus check stops a fresh install of that machine loading a job that would
+# fail before the corpus is cloned.
+# plist-hash: {{ include "Library/LaunchAgents/local.ai-isms.plist.tmpl" | sha256sum }}
+# service-hash: {{ include "dot_config/systemd/user/ai-isms.service" | sha256sum }}
+# timer-hash: {{ include "dot_config/systemd/user/ai-isms.timer" | sha256sum }}
+# corpus-hash: {{ include "dot_config/ai-isms/corpus" | sha256sum }}
+set -euo pipefail
+
+if ! "${HOME}/.local/bin/ai-isms" corpus >/dev/null 2>&1; then
+    exit 0
+fi
+{{ if eq .chezmoi.os "darwin" -}}
+# launchd opens the log before the job runs, so its directory must exist.
+mkdir -p "${HOME}/.local/state/ai-isms"
+plist="${HOME}/Library/LaunchAgents/local.ai-isms.plist"
+domain="gui/$(id -u)"
+launchctl bootout "${domain}" "${plist}" 2>/dev/null || true
+launchctl bootstrap "${domain}" "${plist}"
+{{- else if eq .chezmoi.os "linux" -}}
+if ! systemctl --user show-environment >/dev/null 2>&1; then
+    exit 0
+fi
+systemctl --user daemon-reload
+systemctl --user enable --now --quiet ai-isms.timer
+{{- end }}
+{{- end }}

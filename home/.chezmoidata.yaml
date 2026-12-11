@@ -131,3 +131,9 @@ desktop_keys:
     shell: ["switch-to-application-#"]
     mutter: [toggle-tiled-left, toggle-tiled-right]
     pop: [pop-workspace-up, pop-workspace-down, pop-monitor-left, pop-monitor-right, activate-launcher]
+
+## The one machine that runs the monthly ai-isms job, as `.chezmoi.hostname`
+## reports it. Two machines with the corpus would each sample the models and
+## keep a review of their own; the banned words themselves are in
+## .chezmoidata/ai-isms.json.
+ai_isms_host: Ben-MacBook

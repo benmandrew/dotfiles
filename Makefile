@@ -160,10 +160,13 @@ lint-sh:
 	@shellcheck --external-sources --shell bash --enable all $(DEPLOYED_EXCLUDE) $(DEPLOYED_BASH)
 	@shellcheck --external-sources --shell sh --enable all $(DEPLOYED_EXCLUDE) $(DEPLOYED_SH)
 
+# mypy names every script without a .py extension __main__, so two deployed
+# scripts in one run collide; each gets a run of its own.
 lint-py:
 	@printf '$(BOLD_BLUE)[linting python]$(RESET)\n'
 	@ruff check -q --no-cache $(PY_SOURCES) $(DEPLOYED_PY)
-	@mypy --cache-dir=/dev/null $(PY_SOURCES) $(DEPLOYED_PY)
+	@mypy --cache-dir=/dev/null $(PY_SOURCES)
+	@for f in $(DEPLOYED_PY); do mypy --cache-dir=/dev/null "$$f" || exit 1; done
 
 # Renders every template and lints each rendering with the real linter for the
 # language it produces. This absorbed the old lint-ssh target, which rendered
