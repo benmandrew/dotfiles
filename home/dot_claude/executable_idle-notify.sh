@@ -16,15 +16,18 @@ session_id="$(echo "$input" | jq -r '.session_id // empty')"
 # `cc-work` alias points that at ~/.claude-work — has a session directory of its
 # own, and this hook fires from both. Search every profile's; a pattern matching
 # nothing is passed through literally and jq's complaint about it is discarded.
+# Pi's tmux extension writes records of the same shape to ~/.pi/agent/tmux and
+# runs this with IDLE_NOTIFY_APP=Pi.
 name=""
 pid=""
 if [ -n "$session_id" ]; then
     # The pid comes back alongside the name because it keys the tab flag below.
     IFS=$'\t' read -r pid name <<<"$(jq -r --arg id "$session_id" \
         'select(.sessionId == $id) | [(.pid | tostring), (.name // "")] | @tsv' \
-        "${HOME}"/.claude*/sessions/*.json 2>/dev/null | head -n1 || true)"
+        "${HOME}"/.claude*/sessions/*.json "${HOME}"/.pi/agent/tmux/*.json 2>/dev/null | head -n1 || true)"
 fi
 
+app="${IDLE_NOTIFY_APP:-Claude Code}"
 dir="${cwd:-$PWD}"
 label="${name:-${dir##*/}}"
 
@@ -35,9 +38,9 @@ label="${name:-${dir##*/}}"
 case "$OSTYPE" in
     darwin*)
         osascript -e 'on run argv' \
-            -e 'display notification (item 1 of argv) with title "Claude Code"' \
+            -e 'display notification (item 1 of argv) with title (item 2 of argv)' \
             -e 'end run' \
-            "$label" >/dev/null 2>&1 || true
+            "$label" "$app" >/dev/null 2>&1 || true
         ;;
     linux*)
         # Every idle prompt of every agent fires this, and the kept copies piled
@@ -68,7 +71,7 @@ case "$OSTYPE" in
                     --dest org.freedesktop.Notifications \
                     --object-path /org/freedesktop/Notifications \
                     --method org.freedesktop.Notifications.Notify \
-                    "Claude Code" "uint32 ${last:-0}" "" "Claude Code" "$label" \
+                    "$app" "uint32 ${last:-0}" "" "$app" "$label" \
                     "[]" "{'transient': <true>}" "int32 -1" 2>/dev/null)" || exit 0
                 id="$(printf '%s\n' "$reply" | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
                 if [ -n "$id" ]; then printf '%s\n' "$id" >"$id_file"; fi
@@ -88,7 +91,7 @@ if [ -n "$pid" ]; then
     for stale in "$bells"/*; do
         [ -f "$stale" ] || continue
         live=""
-        for session in "${HOME}"/.claude*/sessions/"${stale##*/}".json; do
+        for session in "${HOME}"/.claude*/sessions/"${stale##*/}".json "${HOME}"/.pi/agent/tmux/"${stale##*/}".json; do
             if [ -f "$session" ]; then live=1; fi
         done
         [ -n "$live" ] || rm -f "$stale"

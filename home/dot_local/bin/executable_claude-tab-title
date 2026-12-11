@@ -24,8 +24,10 @@ titles="${HOME}/.claude/tab-titles"
 # somewhere else entirely, and a title set from a work session would find no
 # session at all. Look in every profile. The titles themselves stay in the one
 # directory, a pid being a machine-wide name that no two profiles can both claim.
+# Pi's tmux extension records its sessions in ~/.pi/agent/tmux, so a Pi session
+# can title its window too.
 have_session() {
-    for f in "${HOME}"/.claude*/sessions/"$1".json; do
+    for f in "${HOME}"/.claude*/sessions/"$1".json "${HOME}"/.pi/agent/tmux/"$1".json; do
         [ -f "$f" ] && return 0
     done
     return 1

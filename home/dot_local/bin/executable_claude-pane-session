@@ -25,9 +25,10 @@ set -u
 # -- the `cc-work` alias points that at ~/.claude-work -- registers its sessions
 # in a directory of its own, which nothing here would otherwise look in. Read
 # every profile's. A pid names a process on this machine, so two profiles'
-# records merge into one cache without colliding.
+# records merge into one cache without colliding. Pi's tmux extension writes
+# records of the same shape to ~/.pi/agent/tmux, read here alongside them.
 have_sessions() {
-    for d in "${HOME}"/.claude*/sessions; do
+    for d in "${HOME}"/.claude*/sessions "${HOME}"/.pi/agent/tmux; do
         [ -d "$d" ] && return 0
     done
     return 1
@@ -81,7 +82,7 @@ build_cache() {
         # now picks that one off the statusUpdatedAt it already reads, which
         # spans profiles where a per-directory sort would not.
         set --
-        for f in "${HOME}"/.claude*/sessions/*.json; do
+        for f in "${HOME}"/.claude*/sessions/*.json "${HOME}"/.pi/agent/tmux/*.json; do
             [ -f "$f" ] || continue
             set -- "$@" "$f"
         done
