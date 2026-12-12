@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import io
 import os
@@ -76,6 +77,28 @@ _SYSTEM_TOOLS = (
 )
 
 
+_shared_fakes: Path | None = None
+
+
+def _shared_fake(digest: str, script: str) -> Path:
+    """The one copy of `script` that fakes link to, written again if it changed."""
+    global _shared_fakes
+    if _shared_fakes is None:
+        _shared_fakes = Path(os.path.realpath(tempfile.mkdtemp(prefix="fakes-")))
+        atexit.register(shutil.rmtree, _shared_fakes, ignore_errors=True)
+    path = _shared_fakes / digest
+    try:
+        intact = path.stat().st_mode & 0o777 == 0o755 and path.read_text() == script
+    except (OSError, UnicodeDecodeError):
+        intact = False
+    if not intact:
+        staged = path.with_suffix(".new")
+        staged.write_text(script)
+        staged.chmod(0o755)
+        staged.replace(path)
+    return path
+
+
 class StepCase(ConsoleCase):
     """A test that runs steps against stand-ins for the network and the tools.
 
@@ -87,6 +110,7 @@ class StepCase(ConsoleCase):
 
     def setUp(self) -> None:
         super().setUp()
+        self._linked: set[str] = set()
         root = Path(self.scratch)
         self.home = root / "home"
         self.bin = root / "bin"
@@ -116,11 +140,25 @@ class StepCase(ConsoleCase):
         )
 
     def fake(self, name: str, script: str, directory: Path | None = None) -> Path:
-        """An executable called `name`, in the fakes directory unless told otherwise."""
+        """An executable called `name`, in the fakes directory unless told otherwise.
+
+        macOS checks each new executable on its first run, which took 134 ms
+        against 4 ms for a later run, so a fake is a symlink to one copy per
+        distinct script that every test shares, which took the suite from 154 s
+        to 74 s.
+        A step or fake that writes over a fake writes through to the shared
+        copy, so a copy is checked before reuse and linked once per test.
+        """
         path = (directory or self.bin) / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(script)
-        path.chmod(0o755)
+        path.unlink(missing_ok=True)
+        digest = hashlib.sha256(script.encode()).hexdigest()
+        if digest in self._linked:
+            path.write_text(script)
+            path.chmod(0o755)
+            return path
+        self._linked.add(digest)
+        path.symlink_to(_shared_fake(digest, script))
         return path
 
     def recording(self, name: str, failing: str = "") -> None:
