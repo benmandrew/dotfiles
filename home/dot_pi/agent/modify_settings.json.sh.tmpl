@@ -26,13 +26,21 @@ cat >"$tmpdir/current"
 {{-   $shell = $nixBash -}}
 {{- end }}
 # theme names home/dot_pi/agent/themes/hacktober.json.
+# retry: extensions/nebulaone-rate.ts paces NebulaONE to its token bucket, and
+# this backoff covers a 429 it fails to prevent, such as another session
+# draining the bucket. Pi's default of 2, 4 and 8 s retries before the bucket
+# refills; 5, 10, 20, 40 and 60 s span 135 s.
 cat >"$tmpdir/managed" <<'CHEZMOI_MANAGED_SETTINGS'
 {
   "theme": "hacktober",
   "hideThinkingBlock": true,
   "shellPath": {{ $shell | quote }},
   "quietStartup": "header",
-  "collapseChangelog": true
+  "collapseChangelog": true,
+  "retry": {
+    "maxRetries": 5,
+    "baseDelayMs": 5000
+  }
 }
 CHEZMOI_MANAGED_SETTINGS
 
