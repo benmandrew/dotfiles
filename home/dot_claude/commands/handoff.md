@@ -11,6 +11,7 @@ You are tasked with writing a handoff document to hand off your work to another 
 ### 1. Filepath
 
 Create your file under `docs/handoffs/YYYY-MM-DD_HH-MM-SS_description.md`, where:
+
 - `YYYY-MM-DD` is today's date
 - `HH-MM-SS` is the current time, 24-hour format
 - `description` is a brief kebab-case description of the work

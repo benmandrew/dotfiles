@@ -1,4 +1,4 @@
-.PHONY: all clean test test-py test-container fmt fmt-ci lint lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets lint-secrets-history deps hooks pins
+.PHONY: all clean test test-py test-container fmt fmt-ci lint lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets lint-secrets-history lint-yaml lint-markdown lint-systemd deps hooks pins
 
 BOLD_BLUE := \033[1;34m
 RESET     := \033[0m
@@ -101,7 +101,7 @@ fmt-ci:
 	@shfmt -ln posix -i 4 -ci -d $(SH_SCRIPTS)
 	@ruff format -q --no-cache --check $(PY_SOURCES) $(DEPLOYED_PY)
 
-lint: lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets
+lint: lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets lint-yaml lint-markdown lint-systemd
 
 # gitleaks was pinned, installed by both platform scripts and checked for by
 # verify-install.sh, and then run against nothing: it appeared in no target
@@ -141,6 +141,26 @@ lint-toml:
 lint-actions:
 	@printf '$(BOLD_BLUE)[linting GitHub Actions]$(RESET)\n'
 	@actionlint
+
+# actionlint owns workflow syntax and semantics; yamllint covers the remaining
+# source YAML under home/ (chezmoi data and application configs).
+lint-yaml:
+	@printf '$(BOLD_BLUE)[linting YAML]$(RESET)\n'
+	@find home -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 | xargs -0 -r yamllint
+
+lint-markdown:
+	@printf '$(BOLD_BLUE)[linting Markdown]$(RESET)\n'
+	@find . -type f -name '*.md' -not -path './.git/*' \
+		-not -path './home/dot_claude-work/symlink_*.md' -print0 | xargs -0 -r markdownlint-cli2
+
+# systemd-analyze is Linux-only. Keep make lint usable on macOS, while running
+# this check wherever the validator is available (including Linux CI).
+lint-systemd:
+	@printf '$(BOLD_BLUE)[verifying systemd units]$(RESET)\n'; if command -v systemd-analyze >/dev/null 2>&1; then \
+		find home/dot_config/systemd/user -type f \( -name '*.service' -o -name '*.timer' -o -name '*.slice' \) -print0 | xargs -0 -r systemd-analyze --user verify; \
+	else \
+		echo 'systemd-analyze unavailable; skipping (Linux CI runs this check).'; \
+	fi
 
 # The unrendered pass, which reads what a rendering cannot: sed deletes the
 # {{ ... }} and leaves both arms of an OS branch in place, so the darwin side

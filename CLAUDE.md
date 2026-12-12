@@ -5,7 +5,8 @@ Personal dotfiles managed with [chezmoi](https://chezmoi.io) for macOS ARM64 and
 ## Templating
 
 A `run_onchange` script re-runs when the hash of a dependency in its header changes:
-```
+
+```text
 # tmux-conf-hash: {{ include "dot_tmux.conf.tmpl" | sha256sum }}
 ```
 

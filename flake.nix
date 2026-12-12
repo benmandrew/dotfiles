@@ -54,6 +54,8 @@
             typos
             checkmake
             sshconfig-lint
+            yamllint
+            markdownlint-cli2
             # 8.30.1 in nixpkgs-unstable, the same version GITLEAKS_VERSION
             # pins for the install scripts, so a local run and a CI run read
             # the same rule set.
@@ -66,6 +68,11 @@
             fish
             jq
             git
+          ] ++ lib.optionals stdenv.isLinux [
+            # These validators are packaged only for Linux; macOS uses its
+            # installed Ghostty and skips systemd verification.
+            systemd
+            ghostty
           ];
           # Nix's Python setup hook exports PYTHONNOUSERSITE=1 and a PYTHONPATH
           # of 3.13 site-packages, which hides every `pip install --user`

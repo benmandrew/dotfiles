@@ -142,6 +142,20 @@ for rendered in "${fish_files[@]}"; do
     fish_indent --check "${rendered}" || status=1
 done
 
+# This config has separate macOS and Linux arms. Render both explicitly so a
+# Linux CI run still checks macOS-only keys, and vice versa.
+for os in darwin linux; do
+    rendered="${out_dir}/ghostty-${os}.conf"
+    override_data="{\"chezmoi\":{\"os\":\"${os}\"}}"
+    if ! chezmoi --source . execute-template --override-data "${override_data}" \
+        <home/dot_config/ghostty/config.tmpl >"${rendered}"; then
+        printf 'render failed: home/dot_config/ghostty/config.tmpl (%s)\n' "${os}" >&2
+        status=1
+        continue
+    fi
+    ghostty +validate-config --config-file="${rendered}" || status=1
+done
+
 for rendered in "${json_files[@]}"; do
     jq -e . "${rendered}" >/dev/null || status=1
 done
