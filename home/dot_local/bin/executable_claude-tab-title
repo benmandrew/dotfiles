@@ -90,6 +90,22 @@ esac
 # Lowercased here, so the format does not depend on the caller remembering it.
 title=$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]')
 
+# Peers address a session by this title (tab-title-remind.sh makes it the
+# session's name), so two sessions with one title make that address ambiguous.
+# Refuse a title another live session holds; the prune above has already
+# dropped the files of sessions that exited. Two sessions that both set the
+# same new title in the same instant can still both pass.
+taken=
+clash=
+for other in "$titles"/*; do
+    [ -f "$other" ] || continue
+    [ "${other##*/}" = "$claude_pid" ] && continue
+    read -r t <"$other" || [ -n "$t" ] || continue
+    taken="$taken $t"
+    [ "$t" = "$title" ] && clash=1
+done
+[ -z "$clash" ] || die "title '$title' is taken by another session; pick another word (taken:$taken)"
+
 # Written atomically, since the tmux status line reads it on every tick.
 tmp="$titles/.$claude_pid.$$"
 printf '%s\n' "$title" >"$tmp" || exit 1
