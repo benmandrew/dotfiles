@@ -82,24 +82,40 @@ require("lazy").setup({
         end,
     },
     {
+        -- master supports Neovim 0.11 at most: its directives take each
+        -- capture as one node, where 0.12 passes a list. main needs the
+        -- tree-sitter CLI and a C compiler to build parsers.
         "nvim-treesitter/nvim-treesitter",
+        branch = "main",
         lazy = false,
         build = ":TSUpdate",
         config = function()
-            require("nvim-treesitter.configs").setup({
-                ensure_installed = {
-                    "ocaml",
-                    "javascript",
-                    "python",
-                    "rust",
-                    "c",
-                    "lua",
-                    "vim",
-                    "vimdoc",
-                    "query",
-                },
-                auto_install = true, -- Install a missing parser on entering its buffer.
-                highlight = { enable = true },
+            local ts = require("nvim-treesitter")
+            ts.install({ "ocaml", "javascript", "python", "rust", "c", "lua", "vim", "vimdoc", "query" })
+            local available = {}
+            for _, lang in ipairs(ts.get_available()) do
+                available[lang] = true
+            end
+            -- main has no auto_install or highlight module: install a missing
+            -- parser on entering its buffer, then start highlighting.
+            vim.api.nvim_create_autocmd("FileType", {
+                group = vim.api.nvim_create_augroup("benmandrew_treesitter", { clear = true }),
+                callback = function(args)
+                    local lang = vim.treesitter.language.get_lang(args.match)
+                    if not lang then
+                        return
+                    end
+                    local function start()
+                        if vim.api.nvim_buf_is_valid(args.buf) then
+                            pcall(vim.treesitter.start, args.buf, lang)
+                        end
+                    end
+                    if vim.treesitter.language.add(lang) then
+                        start()
+                    elseif available[lang] then
+                        ts.install(lang):await(vim.schedule_wrap(start))
+                    end
+                end,
             })
         end,
     },
