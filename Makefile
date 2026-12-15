@@ -148,7 +148,7 @@ lint-typos:
 # info-level logs.
 lint-toml:
 	@printf '$(BOLD_BLUE)[linting TOML]$(RESET)\n'
-	@find . -name '*.toml' -not -path './.git/*' -print0 | RUST_LOG=warn xargs -0 -r taplo lint
+	@find . -name '*.toml' -not -path './.git/*' -not -path './.claude/*' -print0 | RUST_LOG=warn xargs -0 -r taplo lint
 
 lint-actions:
 	@printf '$(BOLD_BLUE)[linting GitHub Actions]$(RESET)\n'
@@ -162,7 +162,7 @@ lint-yaml:
 
 lint-markdown:
 	@printf '$(BOLD_BLUE)[linting Markdown]$(RESET)\n'
-	@find . -type f -name '*.md' -not -path './.git/*' \
+	@find . -type f -name '*.md' -not -path './.git/*' -not -path './.claude/*' \
 		-not -path './home/dot_claude-work/symlink_*.md' -print0 | xargs -0 -r markdownlint-cli2
 
 # systemd-analyze is Linux-only. Keep make lint usable on macOS, while running
