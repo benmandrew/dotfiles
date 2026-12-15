@@ -64,6 +64,28 @@ class CompactStatusTest(unittest.TestCase):
             context = json.loads(read.stdout)["hookSpecificOutput"]["additionalContext"]
             self.assertIn(f"summary of {cwd[-1]}", context)
 
+    def test_without_jq_both_hooks_exit_cleanly(self) -> None:
+        # set -e exited 127 at the first jq, which Claude Code reports as a
+        # hook error. PATH holds every other tool the hooks call.
+        tools = Path(self._tmp.name) / "bin"
+        tools.mkdir()
+        for tool in ("cat", "tr", "wc", "cksum", "mkdir", "mktemp", "date", "mv", "find", "rm"):
+            found = shutil.which(tool)
+            assert found, tool
+            (tools / tool).symlink_to(found)
+        self.env["PATH"] = str(tools)
+        bash = shutil.which("bash") or "bash"
+        for script in (WRITE, READ):
+            with self.subTest(script=script.name):
+                result = subprocess.run(
+                    [bash, str(script)],
+                    input=json.dumps({"compact_summary": "x", "cwd": "/a"}),
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

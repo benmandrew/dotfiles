@@ -10,6 +10,8 @@
 # real transcript is already there.
 set -euo pipefail
 
+# Without jq, set -e exits 127 at the first parse, and a hook error would be reported against every /clear.
+command -v jq >/dev/null 2>&1 || exit 0
 input="$(cat)"
 cwd="$(jq -r '.cwd // empty' <<<"$input")"
 

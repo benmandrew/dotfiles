@@ -7,6 +7,8 @@
 # tokens on every update.
 set -euo pipefail
 
+# Without jq, set -e exits 127 at the first parse, and a hook error would be reported against a compaction that worked.
+command -v jq >/dev/null 2>&1 || exit 0
 input="$(cat)"
 summary="$(jq -r '.compact_summary // empty' <<<"$input")"
 cwd="$(jq -r '.cwd // empty' <<<"$input")"
