@@ -41,8 +41,16 @@ if ((${#units[@]} == 0)); then
     exit 1
 fi
 
+# The verify gets a runtime directory of its own. systemd-analyze 249, Ubuntu
+# 22.04's, deletes $XDG_RUNTIME_DIR/systemd/private and leaves a dead socket
+# in its place, so every later client of the user manager that has no
+# fallback to the bus is refused until the manager restarts.
+runtime_dir="$(mktemp -d)"
+trap 'rm -rf -- "${runtime_dir}"' EXIT
+
 verify_status=0
-output="$(systemd-analyze --user verify "${units[@]}" 2>&1)" || verify_status=$?
+output="$(XDG_RUNTIME_DIR="${runtime_dir}" \
+    systemd-analyze --user verify "${units[@]}" 2>&1)" || verify_status=$?
 
 missing='^[^:]+: Command (.+) is not executable: No such file or directory$'
 failed=0
