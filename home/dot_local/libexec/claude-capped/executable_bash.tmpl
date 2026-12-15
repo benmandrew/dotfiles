@@ -11,10 +11,15 @@
 # Without the user bus there is no slice to join, so the shell runs uncapped.
 # When the bus is up but systemd-run cannot make the scope, the command fails
 # without running.
+#
+# systemd-run is the system's, never the first on PATH: a dev shell's newer
+# systemd expands $VAR in the command it passes on, and fails outright when the
+# manager's private socket refuses, where the system's falls back to the bus.
 real={{ if stat $nixBash }}{{ $nixBash | quote }}{{ else }}/bin/bash{{ end }}
+run=/usr/bin/systemd-run
 
-if [[ -S "${XDG_RUNTIME_DIR-}/bus" ]] && command -v systemd-run >/dev/null; then
-    exec systemd-run --user --scope --quiet --collect --slice=jobs-claude.slice \
+if [[ -S "${XDG_RUNTIME_DIR-}/bus" ]] && [[ -x "${run}" ]]; then
+    exec "${run}" --user --scope --quiet --collect --slice=jobs-claude.slice \
         -- "${real}" "$@"
 fi
 exec "${real}" "$@"
