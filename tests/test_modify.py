@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -265,6 +266,20 @@ class ModifyScriptTest(unittest.TestCase):
                     out = json.loads(self.run_script(script, data))
                     self.assertEqual({k: out[k] for k in managed}, managed)
                     self.assertEqual(set(out) - set(managed), set(script.seeded))
+
+    def test_vscode_strips_a_large_file_in_linear_time(self) -> None:
+        # The comment stripper once deleted each trailing comma by a regex over
+        # its whole output, at every closing bracket: 17 s for 970 KB.
+        script = SCRIPTS[3]
+        if not all(shutil.which(tool) for tool in script.needs):
+            self.skipTest("needs jq and node")
+        current = {f"key{i}": {"a": [1, 2, {"b": "x // y"}], "c": "v,"} for i in range(18000)}
+        data = Fuzz(self.seed).jsonc(json.dumps(current, indent=2)).encode()
+        self.assertGreater(len(data), 2_000_000)
+        start = time.monotonic()
+        out = self.run_script(script, data)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(json.loads(out), merge(current, self.managed(script)))
 
 
 if __name__ == "__main__":

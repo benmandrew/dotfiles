@@ -4,7 +4,7 @@
 
 ## `test_modify.py`
 
-Each `modify_` script runs on random JSON objects, on input it cannot merge, and on an empty target. The *oracle* for an object is jq's `*` merge, computed in Python, with `whole` keys replaced outright, so a new key replaced whole in a script needs its entry in `SCRIPTS`. Input the script cannot merge must come back byte for byte, and a second run must change nothing. VS Code input carries comments and trailing commas.
+Each `modify_` script runs on random JSON objects, on input it cannot merge, and on an empty target. The *oracle* for an object is jq's `*` merge, computed in Python, with `whole` keys replaced outright, so a new key replaced whole in a script needs its entry in `SCRIPTS`. Input the script cannot merge must come back byte for byte, and a second run must change nothing. VS Code input carries comments and trailing commas, and a 2 MB file must strip in under 5 s, where the old regex took 17 s for 970 KB.
 
 `FUZZ_SEED` fixes the random cases (default 1; `random` prints the seed it picks) and `FUZZ_RUNS` sets the count per script (default 40, about 11 s in all). `KNOWN` lists the faults in `modify_obsidian.json` that are not yet fixed. Remove an entry when its fault is fixed.
 

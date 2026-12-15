@@ -40,9 +40,17 @@ fi
 # settings.json is JSONC — comments and trailing commas are legal there but not
 # in jq. Strip both with a scanner that skips over string literals, so a "//"
 # inside a URL or a comma inside a value is left alone.
+#
+# A comma is held back, with the whitespace after it, until the next token
+# shows whether it trails: a closing bracket drops it, anything else writes it
+# out. Comments between the two are skipped either way. Deleting the comma
+# from the output so far instead, by a regex at every closing bracket, scanned
+# the whole output each time: 18 s for a 1 MB file, and minutes for 30 MB.
 node -e '
 	const s = require("fs").readFileSync(0, "utf8");
-	let out = "", i = 0;
+	const out = [];
+	let held = "", i = 0;
+	const emit = (text) => { if (held) { out.push(held); held = ""; } out.push(text); };
 	while (i < s.length) {
 		const c = s[i];
 		if (c === "\"") {
@@ -52,7 +60,7 @@ node -e '
 				if (s[j] === "\"") break;
 				j++;
 			}
-			out += s.slice(i, j + 1);
+			emit(s.slice(i, j + 1));
 			i = j + 1;
 		} else if (c === "/" && s[i + 1] === "/") {
 			while (i < s.length && s[i] !== "\n") i++;
@@ -61,14 +69,23 @@ node -e '
 			while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++;
 			i += 2;
 		} else if (c === "}" || c === "]") {
-			out = out.replace(/,\s*$/, "") + c;
+			held = "";
+			out.push(c);
+			i++;
+		} else if (c === ",") {
+			emit("");
+			held = ",";
+			i++;
+		} else if (held && /\s/.test(c)) {
+			held += c;
 			i++;
 		} else {
-			out += c;
+			emit(c);
 			i++;
 		}
 	}
-	process.stdout.write(out.trim() || "{}");
+	if (held) out.push(held);
+	process.stdout.write(out.join("").trim() || "{}");
 ' <"$tmpdir/current" >"$tmpdir/clean" 2>/dev/null || keep_current "could not strip JSONC comments"
 
 # Recursive merge, managed keys winning. If the existing file is unparseable
