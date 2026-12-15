@@ -68,6 +68,8 @@
             fish
             jq
             git
+            # tmux source-file -n parses the rendered tmux.conf.
+            tmux
           ] ++ lib.optionals stdenv.isLinux [
             # These validators are packaged only for Linux; macOS uses its
             # installed Ghostty and skips systemd verification.

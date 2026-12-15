@@ -9,10 +9,13 @@ set -euo pipefail
 # with sed, which leaves both arms of an `{{ if eq .chezmoi.os "darwin" }}`
 # concatenated into a file no shell would accept, so shellcheck can only run
 # there at --severity=error without drowning in damage the strip itself did.
-# A rendering is real shell and takes --enable all and shfmt. What a rendering
-# cannot see is the arm not taken: seven of the shell templates branch on
-# .chezmoi.os or .chezmoi.arch, and CI is Linux only, so the darwin side of
-# each would go unread if the strip pass were dropped.
+# A rendering is real shell and takes --enable all and shfmt.
+#
+# Every template renders once for darwin and once for linux, through
+# --override-data, so a Linux CI run reads the macOS arm of each OS branch with
+# the real validator. A rendering still takes this machine's arm wherever a
+# template tests something else: its hostname, its data, or a file or command
+# on this machine through stat, output or lookPath. The strip pass reads those.
 #
 # --source is not optional. Without it chezmoi resolves the source directory
 # from the destination, which on a CI runner is not this checkout, and
@@ -33,10 +36,8 @@ trap "rm -rf '${out_dir}'" EXIT INT TERM
 status=0
 
 # What each template renders to. Anything unnamed is still rendered, and the
-# render exiting non-zero is the whole check for it — which is all a zathurarc
-# or a tmux.conf can be given. `tmux -f` is not a validator: it exits 0 on an
-# option it does not recognise and on an unterminated string alike, reporting
-# neither to its exit status.
+# render exiting non-zero is the whole check for it, which is all a zathurarc
+# can be given.
 classify() {
     case "$1" in
         home/dot_config/fish/*.fish.tmpl) printf 'fish' ;;
@@ -49,6 +50,9 @@ classify() {
         *.json.tmpl) printf 'json' ;;
         home/dot_gitconfig.tmpl) printf 'gitconfig' ;;
         home/private_dot_ssh/private_config.tmpl) printf 'ssh' ;;
+        home/dot_config/ghostty/config.tmpl) printf 'ghostty' ;;
+        home/dot_tmux.conf.tmpl) printf 'tmux' ;;
+        *.plist.tmpl) printf 'plist' ;;
         *) printf 'none' ;;
     esac
 }
@@ -60,6 +64,11 @@ sh_files=()
 json_files=()
 gitconfig_files=()
 ssh_files=()
+ghostty_files=()
+tmux_files=()
+plist_files=()
+
+templates=()
 
 # NUL-separated: "home/Library/Application Support/..." carries a space, and a
 # word-split loop silently renders two paths that do not exist and reports
@@ -70,31 +79,42 @@ ssh_files=()
 # report clean. The seen count below is what actually covers that, since it
 # fails on an empty list however the list came to be empty.
 while IFS= read -r -d '' template; do
-    rendered="${out_dir}/$(printf '%s' "${template}" | tr '/ ' '__')"
-    # chezmoi reads the config template only on `chezmoi init`, and defines
-    # its prompt functions only there, so render it as init would.
-    init=""
-    [[ "${template}" == home/.chezmoi.toml.tmpl ]] && init="--init"
-    if ! chezmoi --source . execute-template ${init:+"${init}"} <"${template}" >"${rendered}" 2>"${rendered}.err"; then
-        printf 'render failed: %s\n' "${template}" >&2
-        sed 's/^/    /' "${rendered}.err" >&2
-        status=1
-        continue
-    fi
-    rm -f "${rendered}.err"
-
-    seen=$((seen + 1))
-    dialect="$(classify "${template}")"
-    case "${dialect}" in
-        fish) fish_files+=("${rendered}") ;;
-        bash) bash_files+=("${rendered}") ;;
-        sh) sh_files+=("${rendered}") ;;
-        json) json_files+=("${rendered}") ;;
-        gitconfig) gitconfig_files+=("${rendered}") ;;
-        ssh) ssh_files+=("${rendered}") ;;
-        *) ;;
-    esac
+    templates+=("${template}")
 done < <(find home -name '*.tmpl' -print0 | sort -z)
+
+for os in darwin linux; do
+    for template in "${templates[@]}"; do
+        rendered="${out_dir}/${os}-$(printf '%s' "${template}" | tr '/ ' '__')"
+        # chezmoi reads the config template only on `chezmoi init`, and defines
+        # its prompt functions only there, so render it as init would.
+        init=""
+        [[ "${template}" == home/.chezmoi.toml.tmpl ]] && init="--init"
+        override_data="{\"chezmoi\":{\"os\":\"${os}\"}}"
+        if ! chezmoi --source . execute-template ${init:+"${init}"} \
+            --override-data "${override_data}" <"${template}" >"${rendered}" 2>"${rendered}.err"; then
+            printf 'render failed: %s (%s)\n' "${template}" "${os}" >&2
+            sed 's/^/    /' "${rendered}.err" >&2
+            status=1
+            continue
+        fi
+        rm -f "${rendered}.err"
+
+        seen=$((seen + 1))
+        dialect="$(classify "${template}")"
+        case "${dialect}" in
+            fish) fish_files+=("${rendered}") ;;
+            bash) bash_files+=("${rendered}") ;;
+            sh) sh_files+=("${rendered}") ;;
+            json) json_files+=("${rendered}") ;;
+            gitconfig) gitconfig_files+=("${rendered}") ;;
+            ssh) ssh_files+=("${rendered}") ;;
+            ghostty) ghostty_files+=("${rendered}") ;;
+            tmux) tmux_files+=("${rendered}") ;;
+            plist) plist_files+=("${rendered}") ;;
+            *) ;;
+        esac
+    done
+done
 
 if ((seen == 0)); then
     printf 'no templates found under home/ — expected at least one\n' >&2
@@ -142,18 +162,22 @@ for rendered in "${fish_files[@]}"; do
     fish_indent --check "${rendered}" || status=1
 done
 
-# This config has separate macOS and Linux arms. Render both explicitly so a
-# Linux CI run still checks macOS-only keys, and vice versa.
-for os in darwin linux; do
-    rendered="${out_dir}/ghostty-${os}.conf"
-    override_data="{\"chezmoi\":{\"os\":\"${os}\"}}"
-    if ! chezmoi --source . execute-template --override-data "${override_data}" \
-        <home/dot_config/ghostty/config.tmpl >"${rendered}"; then
-        printf 'render failed: home/dot_config/ghostty/config.tmpl (%s)\n' "${os}" >&2
-        status=1
-        continue
-    fi
+for rendered in "${ghostty_files[@]}"; do
     ghostty +validate-config --config-file="${rendered}" || status=1
+done
+
+# source-file -n parses without running anything, so tpm and run-shell stay
+# idle, and reports a syntax error, which a bare `tmux -f` does not. It cannot
+# see an unknown option. The server runs on a socket of its own, so it never
+# touches the one in use.
+for rendered in "${tmux_files[@]}"; do
+    socket="lint-templates-$$"
+    tmux -L "${socket}" -f /dev/null start-server \; source-file -n "${rendered}" || status=1
+    tmux -L "${socket}" kill-server 2>/dev/null || true
+done
+
+for rendered in "${plist_files[@]}"; do
+    python3 -I -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "${rendered}" || status=1
 done
 
 for rendered in "${json_files[@]}"; do
