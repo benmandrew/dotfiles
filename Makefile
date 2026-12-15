@@ -165,14 +165,12 @@ lint-markdown:
 	@find . -type f -name '*.md' -not -path './.git/*' -not -path './.claude/*' \
 		-not -path './home/dot_claude-work/symlink_*.md' -print0 | xargs -0 -r markdownlint-cli2
 
-# systemd-analyze is Linux-only. Keep make lint usable on macOS, while running
-# this check wherever the validator is available (including Linux CI).
+# systemd-analyze is Linux-only, so the script skips where it is missing and
+# keeps make lint usable on macOS. It sets aside the commands a unit runs,
+# which exist only where chezmoi has deployed them; see its header.
 lint-systemd:
-	@printf '$(BOLD_BLUE)[verifying systemd units]$(RESET)\n'; if command -v systemd-analyze >/dev/null 2>&1; then \
-		find home/dot_config/systemd/user -type f \( -name '*.service' -o -name '*.timer' -o -name '*.slice' \) -print0 | xargs -0 -r systemd-analyze --user verify; \
-	else \
-		echo 'systemd-analyze unavailable; skipping (Linux CI runs this check).'; \
-	fi
+	@printf '$(BOLD_BLUE)[verifying systemd units]$(RESET)\n'
+	@./scripts/lint-systemd.sh
 
 # The unrendered pass, which reads what a rendering cannot: sed deletes the
 # {{ ... }} and leaves both arms of an OS branch in place, so the darwin side
