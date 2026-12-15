@@ -63,8 +63,12 @@ def render(template: Path, os_name: str | None = None) -> str:
 
 
 def env_with_path(*front: Path, **extra: str) -> dict[str, str]:
-    """The test's environment with directories put first on PATH."""
-    env = dict(os.environ)
+    """The test's environment with directories put first on PATH.
+
+    Without git's own variables: a pre-commit hook runs with GIT_INDEX_FILE
+    and others set, and a git command in a test would act on that repository.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["PATH"] = os.pathsep.join([*map(str, front), env.get("PATH", "")])
     env.update(extra)
     return env

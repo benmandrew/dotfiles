@@ -137,6 +137,36 @@ printf '%s\n' "$list" | GIT_WT_AGENTS="$agents" GIT_WT_PANES="$panes" awk \
     -v full="$full" '
 function gap(k,   s) { s = ""; while (k-- > 0) s = s " "; return s }
 
+# Session names, paths and branch names are UTF-8, and length() and substr()
+# count characters only in an awk that reads UTF-8: gawk in a UTF-8 locale, or
+# one-true-awk from its second edition. The awk macOS ships, mawk as Ubuntu
+# installs it, and gawk under LC_ALL=C count bytes, which cut a name of
+# accented letters through a character into invalid UTF-8 and pushed a row
+# with a non-ASCII path out of line. So width() and clip() count characters
+# themselves where awk does not.
+#
+# The UTF-8 continuation bytes, 0x80 to 0xBF, which never start a character.
+# Built with %c, since a bracket expression of high bytes means different
+# things to different awks.
+function continuations(   k, s) { s = ""; for (k = 128; k < 192; k++) s = s sprintf("%c", k); return s }
+
+# The number of characters in s: every byte but a continuation byte starts one.
+function width(s,   k, n) {
+    if (utf8) return length(s)
+    n = 0
+    for (k = 1; k <= length(s); k++) if (!index(cont, substr(s, k, 1))) n++
+    return n
+}
+
+# The first c characters of s, cut before a character, never inside one.
+function clip(s, c,   k, n) {
+    if (utf8) return substr(s, 1, c)
+    n = 0
+    for (k = 1; k <= length(s); k++)
+        if (!index(cont, substr(s, k, 1)) && ++n > c) return substr(s, 1, k - 1)
+    return s
+}
+
 # The last k components of a path: tail("/a/b/c", 1) is "c", tail(..., 2) "b/c".
 function tail(p, k,   part, count, out, j) {
     count = split(p, part, "/")
@@ -177,6 +207,10 @@ function where(kind, job, pane, entry,   id) {
 }
 
 BEGIN {
+    # One character, two bytes: an awk that reads UTF-8 counts it as 1.
+    utf8 = length("é") == 1
+    if (!utf8) cont = continuations()
+
     count = split(ENVIRON["GIT_WT_PANES"], line, "\n")
     for (i = 1; i <= count; i++)
         if (split(line[i], field, " ") == 2) window[field[1]] = field[2]
@@ -187,7 +221,7 @@ BEGIN {
         split(line[i], field, "\t")
         # Background sessions are named after their task, which runs long.
         who = field[3]
-        if (length(who) > 24) who = substr(who, 1, 23) "…"
+        if (width(who) > 24) who = clip(who, 23) "…"
         state = field[4]
         if (field[11] != "") state = state " " age(field[11])
         if (field[4] == "waiting" && field[10] != "") state = state ": " field[10]
@@ -278,8 +312,8 @@ END {
     labelwidth = 0
     namewidth = 0
     for (i = 1; i <= n; i++) {
-        if (length(label[i]) > labelwidth) labelwidth = length(label[i])
-        if (length(name[i]) > namewidth) namewidth = length(name[i])
+        if (width(label[i]) > labelwidth) labelwidth = width(label[i])
+        if (width(name[i]) > namewidth) namewidth = width(name[i])
     }
 
     # Field 1 of --paths already locates every row, leaving a header nothing
@@ -294,10 +328,10 @@ END {
     for (i = 1; i <= n; i++) {
         # Pad outside the colour spans, so a row with no agent ends at its
         # branch name rather than trailing the width of the agent column.
-        row = y label[i] x gap(labelwidth - length(label[i])) " " \
+        row = y label[i] x gap(labelwidth - width(label[i])) " " \
               r head[i] x " " b name[i] x
         if (agent[i] != "")
-            row = row gap(namewidth - length(name[i])) "  " m agent[i] x
+            row = row gap(namewidth - width(name[i])) "  " m agent[i] x
         if (paths != "") printf "%s\t%s\n", path[i], row
         else print row
     }
