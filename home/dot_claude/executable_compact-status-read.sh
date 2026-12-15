@@ -16,6 +16,17 @@ cwd="$(jq -r '.cwd // empty' <<<"$input")"
 # The same per-profile directory the write hook uses.
 dir="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/compact-status"
 slug="$(printf '%s' "${cwd:-$PWD}" | tr '/.' '-')"
+# A file name holds at most 255 bytes on Linux and macOS, and the longest one
+# built from the slug, the write hook's ".<slug>.XXXXXX" or the read hook's
+# "<slug>.md.used", adds 8. A deeper directory failed mktemp with "File name too
+# long", so it takes the POSIX checksum of its path instead. Cutting the slug
+# short would need a cut between characters, since macOS rejects a name that is
+# not UTF-8. compact-status-write.sh and compact-status-read.sh build the same
+# slug; change both together.
+bytes="$(printf '%s' "$slug" | wc -c)"
+if [ "$((bytes))" -gt 247 ]; then
+    slug="long-$(printf '%s' "${cwd:-$PWD}" | cksum | tr ' ' '-')"
+fi
 file="$dir/${slug}.md"
 
 [ -s "$file" ] || exit 0

@@ -11,3 +11,7 @@ Each `modify_` script runs on random JSON objects, on input it cannot merge, and
 ## Awks
 
 `support.awk_shims` puts each awk it finds first on `PATH` as `awk`: gawk, mawk, busybox, and one-true-awk under its packaged names. `TEST_AWKS` adds awks by path, for one whose binary is named `awk`, as nixpkgs' `onetrue-awk` is. Run each under `LC_ALL=C` and `C.UTF-8`, since gawk and one-true-awk's second edition count characters only in a UTF-8 locale, while the awk macOS ships and mawk always count bytes.
+
+## Adding a regression test
+
+Give the input that failed, with a comment naming what broke and what it cost, as `test_compact_status.py` and `test_git_wt.py` do. A test that runs a hook sets `CLAUDE_CONFIG_DIR` or `HOME` to a temporary directory, never the real one.
