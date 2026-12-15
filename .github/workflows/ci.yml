@@ -108,6 +108,12 @@ jobs:
       - name: Installer unit tests
         run: nix develop --command make test-py
 
+      # The deployed scripts: random and hostile input for the modify_
+      # scripts, and regression tests run under each awk the runner has. node
+      # comes from the runner image, for the VS Code script.
+      - name: Tests of what home/ deploys
+        run: nix develop --command make test-home
+
       # `make lint` scans the working tree. This reads every commit, so a
       # secret that was committed and then deleted is still caught; it is kept
       # out of `lint` because it needs the full history a local checkout does

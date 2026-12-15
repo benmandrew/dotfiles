@@ -1,4 +1,4 @@
-.PHONY: all clean test test-py test-container fmt fmt-ci lint lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets lint-secrets-history lint-yaml lint-markdown lint-systemd deps hooks pins
+.PHONY: all clean test test-py test-home test-container fmt fmt-ci lint lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets lint-secrets-history lint-yaml lint-markdown lint-systemd deps hooks pins
 
 BOLD_BLUE := \033[1;34m
 RESET     := \033[0m
@@ -39,6 +39,9 @@ DEPLOYED_EXCLUDE := --exclude SC2250,SC2249,SC2292
 # no cache (--no-cache, --cache-dir=/dev/null) and python runs with -B, so
 # nothing they leave behind can reach a commit or the other linters.
 PY_SOURCES := scripts/install.py scripts/installer scripts/tests
+# The tests of what home/ deploys. Both test folders are a package named tests,
+# which mypy reads as one module, so this one gets a mypy run of its own.
+HOME_TESTS := tests
 # The interpreter scripts/install.sh would pick, so the tests run on what an
 # install runs on. The floor is Python 3.9, which the Xcode Command Line Tools
 # ship; test it on macOS with
@@ -49,11 +52,20 @@ all: fmt lint
 
 clean:
 
-test: lint test-py
+test: lint test-py test-home
 
 test-py:
 	@printf '$(BOLD_BLUE)[testing the installer]$(RESET)\n'
 	@$(PYTHON) -B -m unittest discover -s scripts/tests -t scripts
+
+# What chezmoi deploys from home/: the modify_ scripts against random and
+# hostile versions of the files they edit, and scripts that once broke under
+# another awk or a long path. They need chezmoi and jq, and node for the VS Code
+# script, so they run in the devShell, unlike test-py. FUZZ_SEED and FUZZ_RUNS
+# vary the random cases; TEST_AWKS adds awks by path. See tests/CLAUDE.md.
+test-home:
+	@printf '$(BOLD_BLUE)[testing what home/ deploys]$(RESET)\n'
+	@$(PYTHON) -B -m unittest discover -s tests -t .
 
 # The installer end to end, on a machine that has never been provisioned: an
 # Ubuntu 22.04 container with sudo and nothing else. It takes as long as a cold
@@ -92,14 +104,14 @@ fmt:
 	@stylua .
 	@shfmt -ln bash -i 4 -ci -w $(BASH_SCRIPTS)
 	@shfmt -ln posix -i 4 -ci -w $(SH_SCRIPTS)
-	@ruff format -q --no-cache $(PY_SOURCES) $(DEPLOYED_PY)
+	@ruff format -q --no-cache $(PY_SOURCES) $(HOME_TESTS) $(DEPLOYED_PY)
 
 fmt-ci:
 	@printf '$(BOLD_BLUE)[checking format]$(RESET)\n'
 	@stylua --check .
 	@shfmt -ln bash -i 4 -ci -d $(BASH_SCRIPTS)
 	@shfmt -ln posix -i 4 -ci -d $(SH_SCRIPTS)
-	@ruff format -q --no-cache --check $(PY_SOURCES) $(DEPLOYED_PY)
+	@ruff format -q --no-cache --check $(PY_SOURCES) $(HOME_TESTS) $(DEPLOYED_PY)
 
 lint: lint-sh lint-py lint-lua lint-actions lint-strip lint-toml lint-typos lint-make lint-templates lint-secrets lint-yaml lint-markdown lint-systemd
 
@@ -184,8 +196,9 @@ lint-sh:
 # scripts in one run collide; each gets a run of its own.
 lint-py:
 	@printf '$(BOLD_BLUE)[linting python]$(RESET)\n'
-	@ruff check -q --no-cache $(PY_SOURCES) $(DEPLOYED_PY)
+	@ruff check -q --no-cache $(PY_SOURCES) $(HOME_TESTS) $(DEPLOYED_PY)
 	@mypy --cache-dir=/dev/null $(PY_SOURCES)
+	@mypy --cache-dir=/dev/null $(HOME_TESTS)
 	@for f in $(DEPLOYED_PY); do mypy --cache-dir=/dev/null "$$f" || exit 1; done
 
 # Renders every template and lints each rendering with the real linter for the
