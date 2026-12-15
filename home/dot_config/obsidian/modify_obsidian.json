@@ -9,19 +9,36 @@
 # window tiled, which Pop Shell never does.
 set -eu
 
-current=$(cat)
+# Read through a file, as the other modify_ scripts do. $(cat) dropped NUL
+# bytes, so jq then edited a file it should have refused, and dropped trailing
+# newlines from a file it handed back.
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+cat >"$tmpdir/current"
 
-if ! printf '%s' "$current" | grep -q '[^[:space:]]'; then
+if ! grep -q '[^[:space:]]' "$tmpdir/current"; then
     printf '{"frame":"native"}\n'
     exit 0
 fi
 
 # Whatever this prints replaces the file, so on any failure hand back what
 # came in rather than lose the vault list.
-if command -v jq >/dev/null 2>&1 &&
-    merged=$(printf '%s' "$current" | jq -c 'if type == "object" then . + {frame: "native"} else error("not an object") end' 2>/dev/null); then
-    printf '%s\n' "$merged"
+keep_current() {
+    echo "obsidian: $1; leaving obsidian.json unchanged" >&2
+    cat "$tmpdir/current"
+    exit 0
+}
+
+command -v jq >/dev/null 2>&1 || keep_current "jq not found"
+
+# --slurpfile reads every value in the file, so two objects in one file fail
+# the length test, where jq -c on stdin edited each of them.
+if jq -cn --slurpfile cur "$tmpdir/current" '
+    if ($cur | length) != 1 then error("expected one JSON value") else . end
+    | if ($cur[0] | type) != "object" then error("not an object") else . end
+    | $cur[0] + {frame: "native"}
+' >"$tmpdir/merged" 2>/dev/null; then
+    cat "$tmpdir/merged"
 else
-    echo "obsidian: cannot merge obsidian.json; leaving it unchanged" >&2
-    printf '%s' "$current"
+    keep_current "cannot merge obsidian.json"
 fi

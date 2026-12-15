@@ -66,18 +66,6 @@ SCRIPTS = (
     Script("obsidian", HOME_SRC / "dot_config/obsidian/modify_obsidian.json"),
 )
 
-# Input the script may hand back changed although it cannot merge it. These are
-# known faults in modify_obsidian.json, which reads stdin with $(cat): that
-# drops NUL bytes and trailing newlines, and jq -c edits each of two values.
-KNOWN = {
-    ("obsidian", "two values"),
-    ("obsidian", "NUL byte"),
-    ("obsidian", "top-level array"),
-    ("obsidian", "top-level string"),
-    ("obsidian", "invalid"),
-    ("obsidian", "truncated"),
-}
-
 # Input that holds no JSON object. Each must come back as it went in.
 UNMERGEABLE = {
     "invalid": b'{"a": 1,, "b"}\n',
@@ -251,8 +239,6 @@ class ModifyScriptTest(unittest.TestCase):
     def test_unmergeable_input_comes_back_unchanged(self) -> None:
         for script in SCRIPTS:
             for case, data in UNMERGEABLE.items():
-                if (script.name, case) in KNOWN:
-                    continue
                 with self.subTest(script=script.name, case=case):
                     self.require(script)
                     self.assertEqual(self.run_script(script, data), data)
