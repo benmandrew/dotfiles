@@ -184,10 +184,23 @@ push_chips() {
             # ("atuin:d8"), so several agents in one project still read apart.
             # An identifier without one was renamed by hand, and a name someone
             # chose is worth less than the task, so the task stands alone.
-            function window_name(i,   name, task) {
+            # Claude Code 2.1.346 and later name a session with a phrase of its
+            # own ("Low disk space on root filesystem"), too long for a chip. It
+            # stands until tab-title-remind.sh renames the session after its
+            # title, so until then a name with a space in it gives way to the
+            # directory claude works in.
+            function window_name(i,   name, task, n, path) {
                 name = sname[i]
+                if (name == "" || name ~ /[ \t]/) {
+                    n = split(scwd[i], path, "/")
+                    name = n ? path[n] : ""
+                }
                 if (!(spid[i] in title)) return name
                 task = title[spid[i]]
+                # tab-title-remind.sh names the session after its title, so a
+                # name equal to the task is the task, and "build-ci" carries no
+                # suffix to render "build-ci:ci" from.
+                if (name == task) return task
                 if (match(name, /-[0-9A-Za-z][0-9A-Za-z]$/)) return task ":" substr(name, RSTART + 1)
                 return task
             }
@@ -211,7 +224,7 @@ push_chips() {
                 else print "set -p -t " id " " option " \047" new "\047"
             }
             $1 == "S" {
-                n++; spid[n] = $2 + 0; sname[n] = $3
+                n++; spid[n] = $2 + 0; sname[n] = $3; scwd[n] = $4
                 sstatus[n] = $5; supdated[n] = $6 + 0
             }
             $1 == "T" { title[$2 + 0] = $3 }
