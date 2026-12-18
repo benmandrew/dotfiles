@@ -17,8 +17,10 @@ DEPLOYED_BASH   := $(wildcard home/dot_claude/*.sh) $(wildcard home/run_*.sh)
 # an SC2054 from the day it was written, in the one file whose job is to stop
 # exactly that reaching a commit.
 REPO_BASH       := .githooks/pre-commit
-# Tools in home/dot_local/bin are shell unless their shebang names python3.
-DEPLOYED_PY     := $(shell for f in home/dot_local/bin/executable_*; do head -n 1 "$$f" | grep -q python && echo "$$f"; done)
+# Tools in home/dot_local/bin are shell unless their shebang names python3. A
+# skill's scripts are python.
+DEPLOYED_PY     := $(shell for f in home/dot_local/bin/executable_*; do head -n 1 "$$f" | grep -q python && echo "$$f"; done) \
+                   $(wildcard home/dot_claude/skills/*/scripts/executable_*)
 DEPLOYED_SH     := $(filter-out $(DEPLOYED_PY),$(wildcard home/dot_local/bin/executable_*)) \
                    $(wildcard home/dot_config/tmux/*.sh) \
                    $(wildcard home/dot_config/tmux/quiet/executable_*)

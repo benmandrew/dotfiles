@@ -1,0 +1,1211 @@
+#!/usr/bin/env python3
+"""Keep an unattended Claude Code run going until its check passes.
+
+The `autonomous` skill calls this. Claude is told to keep working, but the parts
+it gets wrong overnight are held here instead, where they do not depend on it:
+
+- A run is finished only when the check command that was frozen at the start
+  exits 0. Until then the Stop hook sends Claude back to work.
+- Nothing may wait for a person: the hooks refuse questions and turn a
+  permission prompt into a denial.
+- A long command runs as a job, under a supervisor in its own session, so it
+  outlives the shell, the turn, and Claude itself. Claude Code stops its own
+  background shells under critical memory pressure once a session has been idle
+  for 30 minutes, which is the state of a session that waits on a training job.
+- The supervisor stops a job that passes its memory limit, so the machine never
+  has to choose a victim, and reports a stall, a NaN, or a flat metric.
+- The guard keeps the machine awake, with caffeinate on macOS and
+  systemd-inhibit on Linux, until the run ends.
+
+A run lives in ~/.local/state/autonomous/<run>, outside any repository, since a
+log can hold a secret. Whether a supervisor or guard is alive is read from a lock
+it holds for life, never from a pid, which the system can reuse.
+
+Usage:
+    autorun init RUN --session ID
+    autorun start RUN --check CMD [--hours H] [--patience N]
+    autorun job RUN NAME [--memory GB] [--stall MIN] [--timeout MIN]
+                [--metric REGEX --better min|max --patience N] [--service] -- CMD...
+    autorun wait RUN [NAME] [--for MIN]
+    autorun kill RUN NAME
+    autorun result RUN --status keep|discard|crash|oom [--metric V] NOTE
+    autorun status [RUN]
+    autorun finish RUN
+    autorun stop RUN --reason deadline|plateau|blocked|user --why TEXT
+    autorun resume RUN --session ID [--hours H]
+    autorun hook stop|ask|permission              (JSON on stdin)
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import ctypes
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, NoReturn
+
+Json = dict[str, Any]
+
+TICK = float(os.environ.get("AUTORUN_TICK", "2"))
+GB = 1024**3
+LOG_LIMIT = 2 * GB
+# One job may take half the machine, and all jobs together four fifths.
+JOB_SHARE = 0.5
+ALL_JOBS_SHARE = 0.8
+# How long the guard holds a machine awake for a run whose Claude has exited.
+ORPHAN_GRACE = float(os.environ.get("AUTORUN_ORPHAN_GRACE", "600"))
+DEADLINE_GRACE = 3600.0
+# Results in a row without a "keep" before the tool asks for another approach.
+RETHINK_AFTER = 3
+# Turns in a row that end with nothing recorded before the Stop hook says so.
+IDLE_TURNS = 3
+ENDED = ("done", "failed", "oom", "killed", "timeout", "stopped", "log-full", "lost")
+OOM_TEXT = re.compile(
+    r"out of memory|OutOfMemoryError|MemoryError|std::bad_alloc|Cannot allocate memory",
+    re.IGNORECASE,
+)
+
+GOAL_TEMPLATE = """\
+# Goal
+
+TODO: one to three sentences.
+
+## Done when
+
+TODO: what exists at the end that does not exist now, and how the check proves it.
+
+## Out of bounds
+
+TODO: what this run must not change or do.
+
+## Assumptions
+
+TODO: each choice made without asking, and how to undo it.
+"""
+
+PROGRESS_TEMPLATE = """\
+# Progress
+
+## Next step
+
+## Done
+
+## Decisions
+
+## Parked
+"""
+
+
+def die(message: str) -> NoReturn:
+    print(f"autorun: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+# --- state on disk -----------------------------------------------------------
+
+
+def root() -> Path:
+    return Path.home() / ".local/state/autonomous"
+
+
+def run_dir(name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        die(f"bad name {name!r}: use letters, digits, '.', '_' and '-'")
+    return root() / name
+
+
+def read_json(path: Path) -> Json:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(path: Path, data: Json) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=1))
+    tmp.replace(path)
+
+
+def load(name: str) -> tuple[Path, Json]:
+    directory = run_dir(name)
+    state = read_json(directory / "state.json")
+    if not state:
+        die(f"no run named {name}; `autorun status` lists them")
+    return directory, state
+
+
+def running(name: str) -> tuple[Path, Json]:
+    directory, state = load(name)
+    if state["status"] != "running":
+        die(f"run {name} is {state['status']}, not running")
+    return directory, state
+
+
+def held(lock: Path) -> bool:
+    """Whether a live process holds this lock."""
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def hold(lock: Path) -> None:
+    """Take a lock until this process exits, or exit if another holds it.
+
+    The descriptor is left open on purpose, and Python closes it in children, so
+    neither a job nor caffeinate can keep it held.
+    """
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    # A reader testing the lock holds it for an instant, so try for a second.
+    for _ in range(20):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError:
+            time.sleep(0.05)
+    raise SystemExit(0)
+
+
+def detach(directory: Path, *args: str) -> None:
+    """Start this script again in a session of its own, out of Claude's reach."""
+    with (directory / "autorun.log").open("ab") as log:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
+
+
+def minutes(seconds: float) -> str:
+    total = int(max(0.0, seconds) / 60)
+    return f"{total // 60}h{total % 60:02d}m" if total >= 60 else f"{total}m"
+
+
+# --- the machine -------------------------------------------------------------
+
+
+def ram() -> int:
+    return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+
+
+def footprint(pid: int) -> int:
+    """Bytes of memory a process is charged for.
+
+    Resident size misses compressed pages on macOS and swapped ones on Linux, so
+    a job that outgrows the machine looks as if it stopped growing. On Linux the
+    proportional size also counts memory shared by forked workers once.
+    """
+    if sys.platform == "darwin":
+        usage = (ctypes.c_uint64 * 64)()
+        # RUSAGE_INFO_V2, whose tenth 64-bit word is ri_phys_footprint.
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 2, ctypes.byref(usage)):
+            return 0
+        return int(usage[9])
+    for name, keys in (("smaps_rollup", ("Pss:", "SwapPss:")), ("status", ("VmRSS:", "VmSwap:"))):
+        try:
+            lines = Path(f"/proc/{pid}/{name}").read_text().splitlines()
+        except OSError:
+            continue
+        return 1024 * sum(int(f[1]) for f in map(str.split, lines) if f and f[0] in keys)
+    return 0
+
+
+def cpu_seconds(text: str) -> float:
+    """Read the [[dd-]hh:]mm:ss[.cc] that ps prints for a CPU time or an age."""
+    days, _, clock = text.rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total + 86400 * int(days or 0)
+
+
+def tree(leader: int) -> dict[int, float]:
+    """CPU seconds of each process in a job: its group, and every descendant."""
+    listing = subprocess.run(
+        ["ps", "-axo", "pid=,ppid=,pgid=,time="], capture_output=True, text=True
+    ).stdout
+    rows = [line.split() for line in listing.splitlines()]
+    table = {int(r[0]): (int(r[1]), int(r[2]), r[3]) for r in rows if len(r) == 4}
+    found = {pid for pid, (_, pgid, _) in table.items() if pgid == leader or pid == leader}
+    while True:
+        more = {pid for pid, (ppid, _, _) in table.items() if ppid in found} - found
+        if not more:
+            return {pid: cpu_seconds(table[pid][2]) for pid in found}
+        found |= more
+
+
+def kill_tree(leader: int, grace: float = 10.0) -> None:
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        pids = tree(leader)
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, sig)
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            # Reap the leader here, or it stays in ps as a zombie.
+            with contextlib.suppress(OSError):
+                os.waitpid(leader, os.WNOHANG)
+            if not any(alive(pid) for pid in pids):
+                return
+            time.sleep(0.1)
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def session_alive(session: str) -> bool | None:
+    """Whether a Claude Code session is open, or None where nothing records it.
+
+    Claude Code writes sessions/<pid>.json under each profile's directory.
+    """
+    known = False
+    for path in Path.home().glob(".claude*/sessions/*.json"):
+        known = True
+        if path.stem.isdigit() and read_json(path).get("sessionId") == session:
+            return alive(int(path.stem))
+    return False if known else None
+
+
+# --- jobs --------------------------------------------------------------------
+
+
+def jobs(directory: Path) -> Iterator[tuple[Path, Json]]:
+    for path in sorted((directory / "jobs").glob("*/job.json")):
+        yield path.parent, job_state(path.parent)
+
+
+def job_state(job: Path) -> Json:
+    """A job's record, corrected when its supervisor died without a word."""
+    data = read_json(job / "job.json")
+    if data and data["status"] not in ENDED and not held(job / "lock"):
+        # It may have ended between the two reads, or not yet taken the lock.
+        data = read_json(job / "job.json")
+        starting = data["status"] == "starting" and time.time() - data["created"] < 15
+        if data["status"] not in ENDED and not starting:
+            data["status"] = "lost"
+            data["events"].append("lost: its supervisor died, so the job may still be running")
+    return data
+
+
+def live_jobs(directory: Path, services: bool = False) -> list[str]:
+    return [
+        path.name
+        for path, data in jobs(directory)
+        if data["status"] not in ENDED and (services or not data["service"])
+    ]
+
+
+class Metric:
+    """The last and best values of a number printed in a job's log."""
+
+    def __init__(self, pattern: str | None, better: str, patience: int) -> None:
+        self.pattern = re.compile(pattern) if pattern else None
+        self.sign = 1 if better == "min" else -1
+        self.patience = patience
+        self.best: float | None = None
+        self.last: float | None = None
+        self.count = 0
+        self.since_best = 0
+        self.warned: set[str] = set()
+
+    def read(self, line: str) -> str | None:
+        """Take one line of output, and return an event if it is bad news."""
+        match = self.pattern.search(line) if self.pattern else None
+        if not match:
+            return None
+        try:
+            value = float(match.group(1) if match.re.groups else match.group())
+        except (TypeError, ValueError):
+            return None
+        self.count += 1
+        self.last = value
+        if not math.isfinite(value):
+            return self.once("nan", f"nan: reading {self.count} of the metric is {value}")
+        if self.best is None or self.sign * value < self.sign * self.best:
+            self.best = value
+            self.since_best = 0
+            self.warned.discard("plateau")
+            return None
+        self.since_best += 1
+        if self.since_best < self.patience:
+            return None
+        return self.once(
+            "plateau",
+            f"plateau: {self.since_best} readings with nothing better than {self.best:g}"
+            f" (last {value:g})",
+        )
+
+    def once(self, kind: str, event: str) -> str | None:
+        if kind in self.warned:
+            return None
+        self.warned.add(kind)
+        return event
+
+    def record(self) -> Json | None:
+        if not self.count:
+            return None
+        # JSON has no NaN, so the values go in as text.
+        return {
+            "last": f"{self.last:.6g}",
+            "best": "none" if self.best is None else f"{self.best:.6g}",
+            "readings": self.count,
+            "since_best": self.since_best,
+        }
+
+
+def supervise(job: Path) -> None:
+    """Run one job to its end, recording events that `wait` wakes Claude for."""
+    hold(job / "lock")
+    data = read_json(job / "job.json")
+    events: list[str] = data["events"]
+    asked_to_stop = []
+    signal.signal(signal.SIGTERM, lambda *_: asked_to_stop.append(True))
+
+    log_path = job / "output.log"
+    try:
+        with log_path.open("wb") as log:
+            child = subprocess.Popen(
+                data["argv"],
+                cwd=data["cwd"],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+    except OSError as error:
+        data.update(status="failed", events=[f"failed: did not start: {error}"])
+        write_json(job / "job.json", data)
+        return
+    data.update(status="running", supervisor=os.getpid(), pid=child.pid, started=time.time())
+    write_json(job / "job.json", data)
+
+    metric = Metric(data["metric_pattern"], data["better"], data["patience"])
+    began = active = heard = time.monotonic()
+    active_cpu = 0.0
+    peak = 0
+    partial = ""
+    stall: float = data["stall"]
+    ended = ""
+    with log_path.open("rb") as reader:
+        while True:
+            code = child.poll()
+            now = time.monotonic()
+            # A fast writer is read 64 MB a tick; at the end, read all that is left.
+            pieces = 0
+            while (code is not None or pieces < 64) and (chunk := reader.read(1 << 20)):
+                pieces += 1
+                active = heard = now
+                lines = re.split(r"[\r\n]+", partial + chunk.decode("utf-8", "replace"))
+                partial = lines.pop()[-4096:]
+                events += filter(None, map(metric.read, lines))
+            if code is not None:
+                events += filter(None, [metric.read(partial)])
+                break
+
+            processes = tree(child.pid)
+            memory = sum(map(footprint, processes))
+            peak = max(peak, memory)
+            cpu = sum(processes.values())
+            # Busy means 2% of one core since the last sign of life. ps counts
+            # whole seconds on Linux, so a single second proves nothing later on.
+            if cpu < active_cpu or cpu - active_cpu >= max(1.0, 0.02 * (now - active)):
+                active, active_cpu = now, cpu
+
+            if asked_to_stop:
+                ended = "stopped"
+            elif memory > data["memory"]:
+                ended = "oom"
+                events.append(
+                    f"oom: stopped at {memory / GB:.1f} GB, over its"
+                    f" {data['memory'] / GB:.1f} GB limit"
+                )
+            elif data["timeout"] and now - began > data["timeout"]:
+                ended = "timeout"
+                events.append(f"timeout: stopped after {minutes(now - began)}")
+            elif log_path.stat().st_size > LOG_LIMIT:
+                ended = "log-full"
+                events.append("log-full: stopped after writing 2 GB of output")
+            if ended:
+                kill_tree(child.pid)
+                break
+
+            if stall and not data["service"]:
+                if now - active > stall:
+                    events.append(f"stalled: no output and no CPU use for {minutes(now - active)}")
+                    active = heard = now
+                elif now - heard > 3 * stall:
+                    events.append(f"quiet: busy, but no output for {minutes(now - heard)}")
+                    heard = now
+            data.update(memory_now=memory, memory_peak=peak, metric=metric.record())
+            write_json(job / "job.json", data)
+            time.sleep(TICK)
+
+    # The command may have left children behind, which would hold their memory.
+    kill_tree(child.pid, grace=2.0)
+    if not ended:
+        code = child.returncode
+        if code == 0:
+            ended = "done"
+        elif OOM_TEXT.search(tail(log_path, 60)):
+            ended = "oom"
+        else:
+            ended = "killed" if code in (-9, 137) else "failed"
+        note = " (SIGKILL that this tool did not send: suspect memory)" if ended == "killed" else ""
+        events.append(f"{ended}: exit status {code}{note}")
+    elif ended == "stopped":
+        events.append("stopped: by `autorun kill`")
+    data.update(
+        status=ended,
+        ended=time.time(),
+        memory_now=0,
+        memory_peak=peak,
+        metric=metric.record(),
+        events=events,
+    )
+    write_json(job / "job.json", data)
+
+
+def tail(path: Path, count: int) -> str:
+    """The last lines of a log, with progress bars cut to their final state."""
+    try:
+        with path.open("rb") as file:
+            file.seek(max(0, path.stat().st_size - 65536))
+            text = file.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    lines = [line.rstrip("\r").rsplit("\r", 1)[-1][:300] for line in text.rstrip("\n").split("\n")]
+    return "\n".join(lines[-count:])
+
+
+def describe(job: Path, data: Json) -> str:
+    """One line on a job: its state, age, memory and metric."""
+    parts = [f"{job.name}: {data['status']}"]
+    if data.get("started"):
+        parts.append(f"for {minutes(data.get('ended', time.time()) - data['started'])}")
+    if data.get("memory_peak"):
+        parts.append(f"peak {data['memory_peak'] / GB:.1f} of {data['memory'] / GB:.1f} GB allowed")
+    if data.get("metric"):
+        m = data["metric"]
+        parts.append(
+            f"metric last {m['last']}, best {m['best']},"
+            f" {m['since_best']} of {m['readings']} readings since the best"
+        )
+    return ", ".join(parts)
+
+
+def cmd_job(args: argparse.Namespace) -> None:
+    directory, _ = running(args.run)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.name):
+        # A dot marks an earlier run of the same job, as in train.1.
+        die(f"bad job name {args.name!r}: use letters, digits, '_' and '-'")
+    command: list[str] = args.command
+    if not command:
+        die("no command: put it after --")
+    if len(command) == 1:
+        # pipefail, or `train | tee log` succeeds when train fails.
+        command = [shutil.which("bash") or "/bin/bash", "-o", "pipefail", "-c", command[0]]
+    if args.metric:
+        try:
+            re.compile(args.metric)
+        except re.error as error:
+            die(f"bad --metric: {error}")
+
+    limit = int((args.memory or JOB_SHARE * ram() / GB) * GB)
+    taken = sum(d["memory"] for _, d in jobs(directory) if d["status"] not in ENDED)
+    if limit + taken > ALL_JOBS_SHARE * ram():
+        die(
+            f"not enough memory: live jobs may use {taken / GB:.1f} GB, this one asks for"
+            f" {limit / GB:.1f} GB, and all jobs together get {ALL_JOBS_SHARE * ram() / GB:.1f} GB."
+            " Wait for one to end, or pass a lower --memory."
+        )
+
+    job = directory / "jobs" / args.name
+    if job.exists():
+        if job_state(job)["status"] not in ENDED:
+            die(f"job {args.name} is still running")
+        number = 1
+        while (old := job.with_name(f"{args.name}.{number}")).exists():
+            number += 1
+        job.rename(old)
+    job.mkdir(parents=True)
+    write_json(
+        job / "job.json",
+        {
+            "status": "starting",
+            "created": time.time(),
+            "argv": command,
+            "cwd": os.getcwd(),
+            "memory": limit,
+            "stall": args.stall * 60,
+            "timeout": args.timeout * 60,
+            "service": args.service,
+            "metric_pattern": args.metric,
+            "better": args.better,
+            "patience": args.patience,
+            "events": [],
+        },
+    )
+    detach(job, "_supervise", str(job))
+    end = time.monotonic() + 10
+    while (data := job_state(job))["status"] == "starting" and time.monotonic() < end:
+        time.sleep(0.05)
+    if data["status"] in ("starting", "lost"):
+        die(f"the supervisor did not start the job:\n{tail(job / 'autorun.log', 20)}")
+    print(f"{describe(job, data)}\nlog: {job / 'output.log'}")
+    if not args.service:
+        print(f"Next, as a background command: autorun wait {args.run} {args.name}")
+
+
+def unseen(job: Path, data: Json) -> list[str]:
+    """Events not yet reported, marking them as reported."""
+    seen_path = job / "seen"
+    try:
+        seen = int(seen_path.read_text())
+    except (OSError, ValueError):
+        seen = 0
+    fresh: list[str] = data["events"][seen:]
+    if fresh:
+        seen_path.write_text(str(len(data["events"])))
+    return fresh
+
+
+def cmd_wait(args: argparse.Namespace) -> None:
+    directory, _ = load(args.run)
+    names = [args.name] if args.name else live_jobs(directory)
+    paths = [directory / "jobs" / name for name in names]
+    if args.name and not paths[0].exists():
+        die(f"no job named {args.name}")
+    end = time.monotonic() + args.limit * 60 if args.limit else math.inf
+    while True:
+        states = [(path, job_state(path)) for path in paths]
+        reports = [(path, data, unseen(path, data)) for path, data in states]
+        news = [r for r in reports if r[2]]
+        finished = all(data["status"] in ENDED for _, data in states)
+        if news or finished or time.monotonic() > end:
+            break
+        time.sleep(min(TICK, 1))
+    if not states:
+        print("no live jobs to wait for")
+    for path, data, events in news or reports:
+        print(describe(path, data))
+        for event in events:
+            print(f"  ! {event}")
+        print(f"--- last lines of {path / 'output.log'}")
+        print(tail(path / "output.log", 25))
+    if states and not finished:
+        print("--- still running: act on the event, then wait again")
+
+
+def cmd_kill(args: argparse.Namespace) -> None:
+    directory, _ = load(args.run)
+    job = directory / "jobs" / args.name
+    if not job.exists():
+        die(f"no job named {args.name}")
+    stop_jobs(directory, [args.name])
+    print(describe(job, job_state(job)))
+
+
+def is_job(data: Json) -> bool:
+    """Whether a lost job's pid is still that job, by the age of the process."""
+    if not data.get("pid"):
+        return False
+    age = subprocess.run(
+        ["ps", "-o", "etime=", "-p", str(data["pid"])], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(age) and abs(time.time() - data["started"] - cpu_seconds(age)) < 5
+
+
+def stop_jobs(directory: Path, names: list[str]) -> None:
+    for name in names:
+        data = job_state(directory / "jobs" / name)
+        # A held lock proves that the pid is still the supervisor's.
+        if held(directory / "jobs" / name / "lock") and data.get("supervisor"):
+            os.kill(data["supervisor"], signal.SIGTERM)
+        elif data["status"] == "lost" and is_job(data):
+            kill_tree(data["pid"])
+    end = time.monotonic() + 20
+    while time.monotonic() < end and any(held(directory / "jobs" / n / "lock") for n in names):
+        time.sleep(0.1)
+
+
+# --- keeping the machine awake -----------------------------------------------
+
+
+def awake_command() -> list[str] | None:
+    """A command that blocks sleep until this process exits, however it exits."""
+    if tool := shutil.which("caffeinate"):
+        # -i blocks idle sleep on any power; -s blocks all sleep on mains power.
+        return [tool, "-i", "-s", "-w", str(os.getpid())]
+    if tool := shutil.which("systemd-inhibit"):
+        hold_on = ["tail", f"--pid={os.getpid()}", "-f", "/dev/null"]
+        return [tool, "--what=sleep:idle", "--who=autorun", "--why=autonomous run", *hold_on]
+    return None
+
+
+def guard(directory: Path) -> None:
+    """Keep the machine awake until the run has ended."""
+    hold(directory / "guard.lock")
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
+    command = awake_command()
+    child: subprocess.Popen[bytes] | None = None
+    failures = 0
+    last_needed = time.time()
+    while not stop:
+        if command and failures < 3 and (child is None or child.poll() is not None):
+            failures += child is not None
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+            time.sleep(0.3)
+        awake = child is not None and child.poll() is None
+        write_json(directory / "guard.json", {"pid": os.getpid(), "awake": awake})
+
+        state = read_json(directory / "state.json")
+        if state.get("status") != "running":
+            break
+        busy = bool(live_jobs(directory))
+        past = time.time() > state["deadline"] + DEADLINE_GRACE
+        # With its Claude gone, a run is over once its jobs are, after a pause in
+        # which it can be resumed.
+        if busy or (not past and session_alive(state["session"]) is not False):
+            last_needed = time.time()
+        elif past or time.time() - last_needed > ORPHAN_GRACE:
+            break
+        for _ in range(10):
+            if not stop:
+                time.sleep(TICK / 2)
+    if child and child.poll() is None:
+        child.terminate()
+        child.wait()
+    write_json(directory / "guard.json", {"pid": os.getpid(), "awake": False})
+
+
+def start_guard(directory: Path) -> str:
+    """Start the guard, and return a line on whether it holds sleep off."""
+    if not held(directory / "guard.lock"):
+        (directory / "guard.json").unlink(missing_ok=True)
+        detach(directory, "_guard", str(directory))
+    end = time.monotonic() + 10
+    while not (data := read_json(directory / "guard.json")) and time.monotonic() < end:
+        time.sleep(0.05)
+    if data.get("awake"):
+        return "ok: sleep is blocked until the run ends"
+    return "WARN: nothing blocks sleep on this machine, so it may sleep during the run"
+
+
+def stop_guard(directory: Path) -> None:
+    data = read_json(directory / "guard.json")
+    if held(directory / "guard.lock") and data.get("pid"):
+        os.kill(data["pid"], signal.SIGTERM)
+    end = time.monotonic() + 15
+    while held(directory / "guard.lock"):
+        if time.monotonic() > end:
+            print(f"WARN: the guard, pid {data.get('pid')}, still blocks sleep")
+            return
+        time.sleep(0.05)
+    print("Sleep is no longer blocked.")
+
+
+# --- the run -----------------------------------------------------------------
+
+
+def git(*args: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def preflight() -> Iterator[str]:
+    """What could spoil the run, for Claude to fix or to tell the user now."""
+    if shutil.which("pmset"):
+        power = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+        if "Battery Power" in power:
+            yield "WARN: on battery. Ask the user to plug in, and to leave the lid open"
+        else:
+            yield "ok: on mains power. The lid must stay open"
+    free = shutil.disk_usage(Path.cwd()).free / GB
+    yield f"{'ok' if free > 10 else 'WARN'}: {free:.0f} GB of disk free"
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if branch is None:
+        yield "WARN: no git commit here, so nothing can be rolled back"
+        return
+    if branch in ("main", "master"):
+        yield f"WARN: on {branch}. Make a branch for the run"
+    else:
+        yield f"ok: on branch {branch}"
+    if git("status", "--porcelain"):
+        yield "WARN: uncommitted changes. They are the user's: leave them out of your commits"
+    if git("config", "--type=bool", "commit.gpgsign") == "true":
+        yield signing()
+
+
+def signing() -> str:
+    """Make one loose signed commit, since a key that asks for a passphrase would hang."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", SSH_ASKPASS_REQUIRE="never")
+    try:
+        # A session of its own has no terminal to ask on.
+        result = subprocess.run(
+            [
+                "git",
+                "commit-tree",
+                "-S",
+                "-p",
+                "HEAD",
+                "-m",
+                "autorun signing probe",
+                "HEAD^{tree}",
+            ],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            timeout=20,
+            start_new_session=True,
+        )
+        if result.returncode == 0:
+            return "ok: commits can be signed without a prompt"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return "WARN: commits cannot be signed without a prompt. Leave work uncommitted; never unsign"
+
+
+def cmd_init(args: argparse.Namespace) -> None:
+    directory = run_dir(args.run)
+    if directory.exists():
+        die(f"run {args.run} exists; pick another name, or `autorun resume` it")
+    (directory / "jobs").mkdir(parents=True)
+    directory.chmod(0o700)
+    (directory / "GOAL.md").write_text(GOAL_TEMPLATE)
+    (directory / "PROGRESS.md").write_text(PROGRESS_TEMPLATE)
+    write_json(
+        directory / "state.json",
+        {"run": args.run, "status": "new", "session": args.session, "cwd": os.getcwd()},
+    )
+    print(f"{directory}\nFill in GOAL.md there, then `autorun start {args.run} --check CMD`.")
+    for line in preflight():
+        print(line)
+
+
+def run_check(directory: Path, state: Json, timeout: float | None = None) -> int | None:
+    """The check's exit status, or None when it ran out of time."""
+    with (directory / "check.log").open("wb") as log:
+        check = subprocess.Popen(
+            [shutil.which("bash") or "/bin/bash", "-o", "pipefail", "-c", state["check"]],
+            cwd=state["cwd"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            return check.wait(timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(check.pid)
+            return None
+
+
+def cmd_start(args: argparse.Namespace) -> None:
+    directory, state = load(args.run)
+    if state["status"] != "new":
+        die(f"run {args.run} is already {state['status']}")
+    if "TODO" in (directory / "GOAL.md").read_text():
+        die(f"fill in every TODO in {directory / 'GOAL.md'} first")
+    if active(state["session"]):
+        die("this session already has a run; finish or stop it first")
+    state.update(check=args.check, cwd=os.getcwd(), patience=args.patience)
+    code = run_check(directory, state, 120)
+    if code == 0 and not args.passes_already:
+        die(
+            "the check passes before any work, so it cannot show that the work is done."
+            " Write one that fails now, or pass --passes-already if it guards a metric."
+        )
+    if code in (126, 127):
+        die(f"the check does not run:\n{tail(directory / 'check.log', 10)}")
+    state.update(
+        status="running",
+        started=time.time(),
+        deadline=time.time() + args.hours * 3600,
+        goal=digest(directory / "GOAL.md"),
+    )
+    write_json(directory / "state.json", state)
+    failed = (
+        "is still running after 2 minutes" if code is None else f"fails now, with status {code}"
+    )
+    print(f"Run {args.run} has started, and ends by {clock(state['deadline'])}.")
+    print(f"ok: the check {failed}")
+    for line in preflight():
+        print(line)
+    print(start_guard(directory))
+
+
+def clock(when: float) -> str:
+    return time.strftime("%a %H:%M", time.localtime(when))
+
+
+def results(directory: Path) -> list[list[str]]:
+    path = directory / "results.tsv"
+    if not path.exists():
+        return []
+    return [line.split("\t") for line in path.read_text().splitlines()[1:]]
+
+
+def since_keep(directory: Path) -> int:
+    count = 0
+    for row in reversed(results(directory)):
+        if row[1] == "keep":
+            break
+        count += 1
+    return count
+
+
+def cmd_result(args: argparse.Namespace) -> None:
+    directory, state = running(args.run)
+    path = directory / "results.tsv"
+    if not path.exists():
+        path.write_text("time\tstatus\tmetric\tnote\n")
+    note = " ".join(" ".join(args.note).split())
+    with path.open("a") as file:
+        file.write(f"{time.strftime('%m-%d %H:%M')}\t{args.status}\t{args.metric}\t{note}\n")
+    misses = since_keep(directory)
+    print(f"recorded: {len(results(directory))} results, {misses} since the last keep")
+    if misses >= state["patience"]:
+        print(
+            "PLATEAU: stop trying variations. Either make one different kind of attempt, or write"
+            f" the report and `autorun stop {args.run} --reason plateau --why ...`."
+        )
+    elif misses >= RETHINK_AFTER:
+        print(
+            "Write down the assumption these failed attempts share, then try something that does"
+            f" not rest on it. Every attempt so far is in {path}."
+        )
+
+
+def summary(directory: Path, state: Json) -> str:
+    lines = [f"run {directory.name}: {state['status']} in {directory}"]
+    if state["status"] == "running":
+        left = state["deadline"] - time.time()
+        lines.append(
+            f"deadline {clock(state['deadline'])}, {minutes(left)} left"
+            if left > 0
+            else f"DEADLINE PASSED at {clock(state['deadline'])}: stop the jobs, write the report,"
+            f" and `autorun stop {directory.name} --reason deadline --why ...`"
+        )
+        lines.append(f"check: {state['check']}")
+        if digest(directory / "GOAL.md") != state["goal"]:
+            lines.append("WARN: GOAL.md has changed since the start, so `finish` will refuse")
+        if not held(directory / "guard.lock"):
+            lines.append(start_guard(directory))
+    lines += [describe(path, data) for path, data in jobs(directory) if "." not in path.name]
+    if rows := results(directory):
+        lines.append(f"results: {len(rows)}, {since_keep(directory)} since the last keep")
+    return "\n".join(lines)
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    if args.run:
+        print(summary(*load(args.run)))
+        return
+    for path in sorted(root().glob("*/state.json")):
+        state = read_json(path)
+        print(f"{path.parent.name}\t{state.get('status')}\t{state.get('cwd')}")
+
+
+def report(directory: Path) -> None:
+    path = directory / "REPORT.md"
+    if not path.exists() or path.stat().st_size < 200:
+        die(f"write {path} first: the outcome, the evidence, decisions, and parked questions")
+
+
+def end_run(directory: Path, state: Json, status: str, **extra: str) -> None:
+    state.update(status=status, ended=time.time(), **extra)
+    write_json(directory / "state.json", state)
+    stop_guard(directory)
+    print(f"Run {directory.name} is {status}. Delete its heartbeat with CronDelete, then tell the")
+    print(f"user the outcome from {directory / 'REPORT.md'}.")
+
+
+def cmd_finish(args: argparse.Namespace) -> None:
+    directory, state = running(args.run)
+    if digest(directory / "GOAL.md") != state["goal"]:
+        die("GOAL.md changed after the start. Put it back; the goal may not move during a run")
+    if live := live_jobs(directory):
+        die(f"jobs still running: {', '.join(live)}. Wait for them, or `autorun kill` them")
+    report(directory)
+    code = run_check(directory, state)
+    if code != 0:
+        die(f"the check failed with status {code}:\n{tail(directory / 'check.log', 30)}")
+    stop_jobs(directory, live_jobs(directory, services=True))
+    print(f"The check passed:\n{tail(directory / 'check.log', 10)}")
+    end_run(directory, state, "done")
+
+
+def cmd_stop(args: argparse.Namespace) -> None:
+    directory, state = running(args.run)
+    if args.reason == "deadline" and time.time() < state["deadline"]:
+        die(f"the deadline is {clock(state['deadline'])}, so there is time left")
+    if args.reason == "plateau" and since_keep(directory) < state["patience"]:
+        die(
+            f"{since_keep(directory)} results since the last keep, and a plateau is"
+            f" {state['patience']}. Keep going"
+        )
+    if args.reason != "user":
+        report(directory)
+    stop_jobs(directory, live_jobs(directory, services=True))
+    end_run(directory, state, "stopped", reason=args.reason, why=args.why)
+
+
+def cmd_resume(args: argparse.Namespace) -> None:
+    directory, state = load(args.run)
+    if state["status"] not in ("running", "stopped"):
+        die(f"run {args.run} is {state['status']}")
+    if state["session"] != args.session:
+        if state["status"] == "running" and session_alive(state["session"]):
+            die("another open session has this run; two would overwrite each other's work")
+        if active(args.session):
+            die("this session already has a run")
+    state.update(status="running", session=args.session)
+    if args.hours or state["deadline"] < time.time():
+        state["deadline"] = time.time() + (args.hours or 12) * 3600
+    write_json(directory / "state.json", state)
+    print(start_guard(directory))
+    print(summary(directory, state))
+    print(f"Work in {state['cwd']}. Read GOAL.md and PROGRESS.md, check them against git, go on.")
+
+
+# --- hooks -------------------------------------------------------------------
+
+
+def active(session: str) -> tuple[Path, Json] | None:
+    for path in root().glob("*/state.json"):
+        state = read_json(path)
+        if state.get("status") == "running" and state.get("session") == session:
+            return path.parent, state
+    return None
+
+
+def idle_turns(directory: Path) -> int:
+    """How many turns in a row have ended with nothing new on disk."""
+    mark = [
+        digest(directory / "PROGRESS.md"),
+        digest(directory / "results.tsv"),
+        git("rev-parse", "HEAD") or "",
+        *(f"{path.name}{len(data['events'])}" for path, data in jobs(directory)),
+    ]
+    path = directory / "turns.json"
+    last = read_json(path)
+    count = last.get("count", 0) + 1 if last.get("mark") == mark else 0
+    write_json(path, {"mark": mark, "count": count})
+    return count
+
+
+def hook_stop(directory: Path, state: Json, data: Json) -> Json | None:
+    """Send Claude back to work, unless something is set to wake it."""
+    name = directory.name
+    live = live_jobs(directory)
+    tasks = [t for t in data.get("background_tasks") or [] if t.get("status") == "running"]
+    beats = any(name in (c.get("prompt") or "") for c in data.get("session_crons") or [])
+    late = time.time() > state["deadline"]
+
+    if late and (live or not tasks):
+        reason = (
+            f"The deadline has passed. Stop the jobs, write {directory / 'REPORT.md'}, and run"
+            f" `autorun stop {name} --reason deadline --why ...`."
+        )
+    elif tasks and not beats:
+        reason = (
+            "Before you wait, set the heartbeat: CronCreate with cron '13,43 * * * *' and a prompt"
+            f" that says: Heartbeat for autonomous run {name}. Run `autorun status {name}`; if it"
+            " is running, act on what you see and go on, else delete this heartbeat."
+        )
+    elif tasks:
+        return None
+    elif live:
+        reason = (
+            f"Nothing will wake you when {', '.join(live)} ends. Run `autorun wait {name}` as a"
+            " background command, or do other work from PROGRESS.md."
+        )
+    elif idle_turns(directory) >= IDLE_TURNS:
+        reason = (
+            f"{IDLE_TURNS} turns have ended with nothing recorded. Change approach, or park this"
+            " step and take another. If no step is left that you can do, write"
+            f" {directory / 'REPORT.md'} and run `autorun stop {name} --reason blocked --why ...`."
+        )
+    else:
+        reason = (
+            f"Run {name} is not finished. Nobody is here to answer, so do not ask or wait: take the"
+            f" next step in {directory / 'PROGRESS.md'}. When every step is done, write REPORT.md"
+            f" and run `autorun finish {name}`. If the user has just asked you to stop, run"
+            f" `autorun stop {name} --reason user --why ...`."
+        )
+    return {"decision": "block", "reason": reason}
+
+
+def hook_ask(directory: Path, state: Json, data: Json) -> Json | None:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                "Nobody is here to answer. If the choice can be undone, take the best option and"
+                " log it under Decisions in PROGRESS.md. If not, write it under Parked, with what"
+                " it blocks, and do other work."
+            ),
+        }
+    }
+
+
+def hook_permission(directory: Path, state: Json, data: Json) -> Json | None:
+    request = json.dumps(data.get("tool_input", {}))[:500]
+    with (directory / "denied.log").open("a") as log:
+        log.write(f"{time.strftime('%m-%d %H:%M')}\t{data.get('tool_name')}\t{request}\n")
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": {
+                "behavior": "deny",
+                "message": (
+                    "This needs the user's permission, and nobody is here to give it. Do not reach"
+                    " the same end by another route. Write it under Parked in PROGRESS.md, and do"
+                    " other work."
+                ),
+            },
+        }
+    }
+
+
+HOOKS = {
+    "stop": hook_stop,
+    "ask": hook_ask,
+    "permission": hook_permission,
+}
+
+
+def cmd_hook(args: argparse.Namespace) -> None:
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return
+    if found := active(data.get("session_id", "")):
+        answer = HOOKS[args.event](*found, data)
+        if answer:
+            print(json.dumps(answer))
+
+
+# --- the command line --------------------------------------------------------
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="autorun", description=__doc__.split("\n")[0])
+    commands = top.add_subparsers(required=True, metavar="COMMAND")
+
+    def add(name: str, function: Any, help_text: str) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=help_text)
+        sub.set_defaults(function=function)
+        return sub
+
+    def add_run(name: str, function: Any, help_text: str) -> argparse.ArgumentParser:
+        sub = add(name, function, help_text)
+        sub.add_argument("run")
+        return sub
+
+    sub = add_run("init", cmd_init, "make a run's directory")
+    sub.add_argument("--session", required=True)
+
+    sub = add_run("start", cmd_start, "freeze the goal and the check, and begin")
+    sub.add_argument("--check", required=True, help="command that exits 0 only when done")
+    sub.add_argument("--hours", type=float, default=12, help="deadline (default 12)")
+    sub.add_argument("--patience", type=int, default=8, help="results without a keep = plateau")
+    sub.add_argument("--passes-already", action="store_true")
+
+    sub = add_run("job", cmd_job, "run a long command under a supervisor")
+    sub.add_argument("name")
+    sub.add_argument("--memory", type=float, help="limit in GB (default half of RAM)")
+    sub.add_argument("--stall", type=float, default=10, help="minutes idle to report (default 10)")
+    sub.add_argument("--timeout", type=float, default=0, help="minutes before it is stopped")
+    sub.add_argument("--metric", help="regex whose first group is a number in the output")
+    sub.add_argument("--better", choices=("min", "max"), default="min")
+    sub.add_argument("--patience", type=int, default=20, help="readings without a new best")
+    sub.add_argument("--service", action="store_true", help="a server: never waited for")
+
+    sub = add_run("wait", cmd_wait, "block until a job ends, stalls, or goes wrong")
+    sub.add_argument("name", nargs="?")
+    sub.add_argument("--for", dest="limit", type=float, default=0, help="minutes at most")
+
+    sub = add_run("kill", cmd_kill, "stop a job and everything it started")
+    sub.add_argument("name")
+
+    sub = add_run("result", cmd_result, "record one experiment or attempt")
+    sub.add_argument("--status", required=True, choices=("keep", "discard", "crash", "oom"))
+    sub.add_argument("--metric", default="-")
+    sub.add_argument("note", nargs="+")
+
+    sub = add("status", cmd_status, "show one run, or list them all")
+    sub.add_argument("run", nargs="?")
+
+    add_run("finish", cmd_finish, "run the check, and end the run if it passes")
+
+    sub = add_run("stop", cmd_stop, "end a run whose check does not pass")
+    sub.add_argument("--reason", required=True, choices=("deadline", "plateau", "blocked", "user"))
+    sub.add_argument("--why", required=True)
+
+    sub = add_run("resume", cmd_resume, "take up a run in this session")
+    sub.add_argument("--session", required=True)
+    sub.add_argument("--hours", type=float)
+
+    sub = add("hook", cmd_hook, "answer a Claude Code hook")
+    sub.add_argument("event", choices=sorted(HOOKS))
+    return top
+
+
+def main() -> None:
+    if sys.argv[1:2] == ["_supervise"]:
+        supervise(Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["_guard"]:
+        guard(Path(sys.argv[2]))
+    else:
+        # argparse would read the options before -- as part of the job's command.
+        own = sys.argv[1:]
+        cut = own.index("--") if own[:1] == ["job"] and "--" in own else len(own)
+        args = parser().parse_args(own[:cut])
+        args.command = own[cut + 1 :]
+        args.function(args)
+
+
+if __name__ == "__main__":
+    main()

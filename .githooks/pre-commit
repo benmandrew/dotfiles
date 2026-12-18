@@ -79,6 +79,11 @@ for path in "${staged[@]}"; do
                 sh_files+=("${path}")
             fi
             ;;
+        # A skill's scripts are python, and tests/ covers them.
+        home/dot_claude/skills/*/scripts/executable_*)
+            deployed_py+=("${path}")
+            home_tests_staged=true
+            ;;
         home/dot_config/tmux/*.sh) sh_files+=("${path}") ;;
         *.toml) toml_files+=("${path}") ;;
         .github/workflows/*) workflow_files+=("${path}") ;;
@@ -143,7 +148,10 @@ fi
 if ((${#deployed_py[@]} > 0)); then
     check ruff ruff format -q --no-cache --check "${deployed_py[@]}"
     check ruff ruff check -q --no-cache "${deployed_py[@]}"
-    check mypy mypy --cache-dir=/dev/null "${deployed_py[@]}"
+    # One run each: mypy names every script without a .py extension __main__.
+    for path in "${deployed_py[@]}"; do
+        check mypy mypy --cache-dir=/dev/null "${path}"
+    done
 fi
 
 if ((${#deployed_bash[@]} > 0)); then
