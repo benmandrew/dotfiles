@@ -38,7 +38,10 @@ class GitWtTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._tmp = tempfile.TemporaryDirectory()
-        tmp = Path(cls._tmp.name)
+        # Resolved, as git and Claude Code both record a directory: macOS keeps its
+        # temporary files under /var, a link to /private/var, and the unresolved
+        # path put no session in any worktree.
+        tmp = Path(cls._tmp.name).resolve()
         cls.shims = awk_shims(tmp)
 
         # A main worktree and one whose directory and branch are not ASCII, so
