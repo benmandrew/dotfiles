@@ -211,6 +211,12 @@ set -g set-titles-string '{{ $claudeName }}'
 set -g pane-active-border-style '#{?#{E:@cmd-mode},fg=#ebc587,fg=#c75a22}'
 set -g pane-border-style '#{?#{E:@cmd-mode},fg=#ac9166,fg=#464444}'
 
+# The Ghostty colours again, for programs that ask for the terminal's background.
+# Without this tmux answers from the client that attached first, often the
+# control client of unbox-watch.sh, which has no colours and so reports black.
+# moor painted its pages with that.
+set -g window-style 'bg=#141414,fg=#c9c9c9'
+
 set -g status-position top
 # Single writer for the chip options above: one ps snapshot, one jq pass and
 # one list-panes a tick, whatever the number of windows. It prints nothing, so
