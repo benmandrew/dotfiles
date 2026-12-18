@@ -33,7 +33,7 @@ fi
 #
 # Lazy! with the bang waits for the operation to finish, so +qa does not cut
 # the restore short. A failure (offline, say) warns rather than failing the
-# apply; `:Lazy restore` by hand, or the next lock change, tries again.
+# apply, and the next lock change tries again.
 saved=$(mktemp)
 trap 'cp "${saved}" "${lock}"; rm -f "${saved}"' EXIT
 cp "${lock}" "${saved}"
@@ -42,6 +42,55 @@ if ! nvim --headless +qa >/dev/null 2>&1; then
     exit 0
 fi
 cp "${saved}" "${lock}"
-if ! nvim --headless "+Lazy! restore" "+Lazy! clean" +qa >/dev/null 2>&1; then
-    echo "restore-nvim-plugins: lazy.nvim restore failed; run :Lazy restore in nvim" >&2
+nvim --headless "+Lazy! restore" "+Lazy! clean" +qa >/dev/null 2>&1 || true
+
+# lazy.nvim exits 0 when a checkout fails, so compare each plugin with the lock.
+# A checkout cut off while it downloads leaves the old HEAD with its files
+# deleted. lazy.nvim reads those as local changes and refuses every later
+# restore, so the retry calls git itself. Without --force, git still refuses to
+# overwrite a file somebody edited.
+plugins="${XDG_DATA_HOME:-${HOME}/.local/share}/nvim/lazy"
+
+at_pin() {
+    local head missing
+    [[ -e "${plugins}/$1/.git" ]] || return 1
+    head=$(git -C "${plugins}/$1" rev-parse HEAD 2>/dev/null) || return 1
+    missing=$(git -C "${plugins}/$1" ls-files --deleted) || return 1
+    [[ "${head}" == "$2" && -z "${missing}" ]]
+}
+
+# The low-speed limits stop a stalled download from hanging the apply.
+plugin_git() {
+    GIT_TERMINAL_PROMPT=0 git -C "${plugins}/$1" \
+        -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "${@:2}" </dev/null
+}
+
+pins=$(sed -n 's/^ *"\([^"]*\)": {.*"commit": "\([0-9a-f]*\)".*/\1 \2/p' "${saved}")
+if [[ -z "${pins}" ]]; then
+    echo "restore-nvim-plugins: found no pinned commit in ${lock}" >&2
+    exit 0
 fi
+
+# shellcheck disable=SC2310  # one failed plugin must not stop the rest
+while read -r name commit; do
+    if at_pin "${name}" "${commit}"; then
+        continue
+    fi
+    if [[ ! -e "${plugins}/${name}/.git" ]]; then
+        echo "restore-nvim-plugins: ${name} is not installed; run :Lazy install in nvim" >&2
+        continue
+    fi
+    plugin_git "${name}" fetch --quiet origin || true
+    plugin_git "${name}" checkout --quiet --recurse-submodules "${commit}" || true
+    # checkout keeps a file deleted when both commits hold the same copy of it.
+    # checkout-index writes the missing files and leaves the others alone.
+    plugin_git "${name}" checkout-index --all --quiet || true
+    if ! at_pin "${name}" "${commit}"; then
+        echo "restore-nvim-plugins: ${name} does not match ${commit}, which lazy-lock.json pins; see git -C ${plugins}/${name} status" >&2
+        continue
+    fi
+    # lazy.nvim runs a build step only after a checkout of its own.
+    if ! nvim --headless "+Lazy! build ${name}" +qa </dev/null >/dev/null 2>&1; then
+        echo "restore-nvim-plugins: the build of ${name} failed; run :Lazy build ${name} in nvim" >&2
+    fi
+done <<<"${pins}"
