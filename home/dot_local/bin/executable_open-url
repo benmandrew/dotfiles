@@ -1,0 +1,47 @@
+#!/bin/sh
+# Open a URL on the display in front of you, or fail if there is none.
+#
+#   open-url <url>
+#
+# Claude Code runs this as $BROWSER. A pane opened over SSH has no DISPLAY, and
+# a running program never picks one up when you attach locally later. So inside
+# tmux this takes the display from the client used last, which is the one that
+# was clicked in. tmux's session environment only follows the last attach, so
+# it names the wrong display when a local and an SSH client are both attached.
+#
+# From an SSH client it exits 1, and Claude Code then shows the address.
+set -eu
+
+[ "$#" -eq 1 ] || {
+    echo "usage: open-url <url>" >&2
+    exit 2
+}
+
+if [ -n "${TMUX:-}" ]; then
+    unset DISPLAY WAYLAND_DISPLAY
+    # unbox-watch.sh's control client has no terminal, so it is never clicked.
+    pid=$(tmux list-clients -F '#{client_control_mode} #{client_activity} #{client_pid}' |
+        awk '$1 == 0 && (pid == "" || $2 > max) { max = $2; pid = $3 } END { print pid }')
+    if [ -n "${pid}" ] && [ -r "/proc/${pid}/environ" ]; then
+        client_env=$(tr '\0' '\n' <"/proc/${pid}/environ")
+        while IFS= read -r line; do
+            case "${line}" in
+                DISPLAY=* | WAYLAND_DISPLAY=* | XAUTHORITY=* | XDG_CURRENT_DESKTOP=* | XDG_SESSION_TYPE=*)
+                    export "${line?}"
+                    ;;
+                *) ;;
+            esac
+        done <<EOF
+${client_env}
+EOF
+    fi
+fi
+
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    echo "open-url: no display to open $1 on" >&2
+    exit 1
+fi
+
+# xdg-open can run $BROWSER, which is this script.
+unset BROWSER
+exec xdg-open "$1"

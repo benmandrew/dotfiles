@@ -16,6 +16,9 @@
   "env": {
     "CLAUDE_CODE_NO_FLICKER": "1",
     "DISABLE_TELEMETRY": "1",
+    {{- if eq .chezmoi.os "linux" }}
+    "BROWSER": {{ joinPath .chezmoi.homeDir ".local/bin/open-url" | quote }},
+    {{- end }}
     "CLAUDE_CODE_SHELL": {{ $shell | quote }}
   },
   "includeCoAuthoredBy": false,

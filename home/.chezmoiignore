@@ -12,6 +12,7 @@ Library/LaunchAgents
 .config/obsidian
 .config/systemd
 .local/bin/code
+.local/bin/open-url
 .local/bin/recolour-icons
 .local/bin/tmux-pane-scope
 .local/libexec/claude-capped
