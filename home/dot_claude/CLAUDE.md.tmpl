@@ -23,3 +23,9 @@ Group related changes into a single commit — a bug fix and its test, a refacto
 ## Subagents
 
 Pin `model: haiku` (or `sonnet` where haiku is too weak) on a general-purpose agent that does not write code or make judgement calls. Ask each agent for a short reply.
+{{- if eq .chezmoi.os "darwin" }}
+
+## GNU and BSD tools
+
+On this Mac, `sed`, `stat`, `date`, `awk` and similar tools are GNU inside a Nix dev shell and BSD elsewhere. Use forms that work on both, such as `sed -i.bak` (then delete the backup) or `perl -i -pe`, or call Apple's copy by full path, such as `/usr/bin/sed -i ''`.
+{{- end }}
