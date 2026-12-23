@@ -26,6 +26,20 @@ cat >"$tmpdir/current"
 {{-   $shell = $nixBash -}}
 {{- end }}
 # theme names home/dot_pi/agent/themes/hacktober.json.
+# packages: third-party Pi packages. Pi installs a configured package itself at
+# startup when the path is missing or the installed version no longer satisfies
+# the pin (core/package-manager.js resolvePackageSources), so `pi install` is
+# not the way to add one here: it would write settings.json, which chezmoi then
+# overwrites. An exact version is deliberate, since a bare `npm:name` is
+# installed once and never refreshed; bump the pin here to update. `pi update
+# --extensions` reconciles but does not move a pin. The transcript's quiet rows
+# are extensions/quiet-tools.ts, not a package: it hides the shell row and
+# counts commands, and drops the collapsed output of grep/find/ls. pi-web-access
+# is web search plus fetch, keyless through Exa by default. @aliou/pi-processes
+# keeps dev servers and watchers alive across a turn behind /ps. pi-subagents
+# delegates to child sessions, foreground and background. pi-desktop-notifications
+# raises a native notification when a run settles or a dialog blocks it, in
+# every mode, so a long pi -p run notifies like Claude Code does.
 # retry: extensions/nebulaone-rate.ts paces NebulaONE to its token bucket, and
 # this backoff covers a 429 it fails to prevent, such as another session
 # draining the bucket. Pi's default of 2, 4 and 8 s retries before the bucket
@@ -37,6 +51,12 @@ cat >"$tmpdir/managed" <<'CHEZMOI_MANAGED_SETTINGS'
   "shellPath": {{ $shell | quote }},
   "quietStartup": "header",
   "collapseChangelog": true,
+  "packages": [
+    "npm:pi-web-access@0.49.0",
+    "npm:@aliou/pi-processes@0.14.1",
+    "npm:pi-subagents@0.91.0",
+    "npm:pi-desktop-notifications@0.1.1"
+  ],
   "retry": {
     "maxRetries": 5,
     "baseDelayMs": 5000
