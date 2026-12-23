@@ -46,6 +46,7 @@ Steps are *idempotent*: they skip a tool already present and upgrade only under 
 - `install_latex` on Linux installs upstream TeX Live, since apt holds it at the distro's year. It fetches `install-tl` and its SHA-512 from one resolved mirror, since `mirror.ctan.org` otherwise serves the pair from different mirrors. The old year is deleted only after the new one runs.
 - `install_doom_emacs` takes Linux's Emacs from the nix profile, since jammy's apt holds 27.1 and Doom needs 29.1. It runs `bin/doom` with `EMACS` set, since an older Emacs can come first on `PATH`. No probe calls `bin/doom`, which writes a log on every run.
 - `install_pop_shell_extension` builds Pop Shell from `master_jammy`, the branch for GNOME Shell 40 to 44, at the commit `COMMIT` pins; `--upgrade` takes the branch tip. It runs `make compile`, never `local-install`, which rebinds the keys `desktop_keys` owns and logs the session out. Enabling it removes Forge from `enabled-extensions`, since two tiling extensions fight over every window.
+- `install_pi` runs Pi's script in a session with no terminal, since it reads its answers from `/dev/tty` whatever its stdin. `--upgrade` moves an npm install to a managed one, and removes npm's copy first, since the script otherwise links `pi` outside `~/.local/bin`.
 - No step registers Model Context Protocol (MCP) servers.
 
 ## `verify-install.sh`

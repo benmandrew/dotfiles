@@ -1,16 +1,21 @@
-"""Node.js on Linux, and the tools that come as npm packages.
+"""Node.js on Linux, the tools that come as npm packages, and Pi.
 
 macOS takes node from the Homebrew formulae in the plan.
 """
 
 from __future__ import annotations
 
+import os
+
 from .. import apt, fetch, tools
 from ..runner import Step, StepContext, StepFailed
 
 MIN_MAJOR = 20
 SETUP_URL = "https://deb.nodesource.com/setup_lts.x"
+PI_URL = "https://pi.dev/install.sh"
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
+# What the script writes, under the home directory, beside the releases.
+PI_MARKER = ".pi/agent/install/managed-install.json"
 
 
 def _major(context: StepContext) -> str:
@@ -60,13 +65,11 @@ def install_node(context: StepContext) -> None:
         )
 
 
-def _npm_global(context: StepContext, package: str, command: str | None = None) -> None:
-    """Install `package` and prove its launcher runs; `command` names the
-    launcher when it differs from the package."""
-    command = command or package
+def _npm_global(context: StepContext, package: str) -> None:
+    """Install `package` and prove its launcher, of the same name, runs."""
     tools.npm_install_g(context, package)
-    target = tools.local_bin(context) / command
-    tools.note_shadowed(context, command, target)
+    target = tools.local_bin(context) / package
+    tools.note_shadowed(context, package, target)
     tools.require_runs(context, target)
 
 
@@ -95,11 +98,34 @@ def install_ccusage(context: StepContext) -> None:
 
 
 def install_pi(context: StepContext) -> None:
-    # The Pi coding agent, whose command is not named after its package.
+    # The Pi coding agent, from pi.dev's script: a managed install under
+    # ~/.pi/agent/install, which `pi update` upgrades.
     tools.require_command(context, "npm")
-    if not tools.announce(context, "pi", context.which("pi") is not None):
+    found = context.which("pi")
+    if not tools.announce(context, "pi", found is not None):
         return
-    _npm_global(context, PI_PACKAGE, "pi")
+    bin_dir = tools.local_bin(context)
+    npm_copy = context.home / ".local" / "lib" / "node_modules" / PI_PACKAGE
+    if npm_copy.is_dir():
+        # Removed here, though the script migrates an npm install itself: it
+        # chooses where to link pi while npm's copy still holds ~/.local/bin,
+        # so the link lands in a directory that may not be on PATH.
+        context.log("Replacing the npm install of pi with a managed one")
+        context.run(
+            ["npm", "uninstall", "-g", "--prefix", str(context.home / ".local"), PI_PACKAGE]
+        )
+    elif found is not None and (context.home / PI_MARKER).is_file():
+        tools.retry_once(context, ["pi", "update"])
+        tools.require_runs(context, "pi")
+        return
+    # The script links pi into the first directory it knows on PATH. It reads
+    # its answers from /dev/tty, so it gets a session without one, where it
+    # takes the defaults.
+    env = {**context.env, "PATH": f"{bin_dir}{os.pathsep}{context.env.get('PATH', '')}"}
+    tools.run_downloaded(context, PI_URL, ["sh"], env=env, new_session=True)
+    target = bin_dir / "pi"
+    tools.note_shadowed(context, "pi", target)
+    tools.require_runs(context, target)
 
 
 STEPS = (

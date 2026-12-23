@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import select
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -13,6 +15,7 @@ from installer.runner import (
     Step,
     StepContext,
     StepFailed,
+    _stop,
     describe_command,
     describe_status,
 )
@@ -252,6 +255,20 @@ class RunnerTest(ConsoleCase):
         said = self.said()
         self.assertIn("ERROR: The run stopped inside a step. Its output is in:", said)
         self.assertIn(f"[install]   {log}", said)
+
+    def test_abandoning_a_new_session_stops_its_children(self) -> None:
+        # The grandchild holds the pipe open, so the read ends only once it is gone.
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        os.set_inheritable(write, True)
+        proc = subprocess.Popen(
+            ["sh", "-c", "sleep 60 & wait"], pass_fds=(write,), start_new_session=True
+        )
+        os.close(write)
+        _stop(proc, group=True)
+        ready, _, _ = select.select([read], [], [], 5)
+        self.assertEqual(ready, [read])
+        self.assertEqual(os.read(read, 1), b"")
 
     def test_environment_is_shared_between_steps(self) -> None:
         def first(context: StepContext) -> None:

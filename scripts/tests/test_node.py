@@ -10,7 +10,6 @@ echo "npm $*" >>"$FAKE_CALLS"
 if [ "$1" = install ]; then
     mkdir -p "$HOME/.local/bin"
     command=$(basename "$3")
-    [ "$command" = pi-coding-agent ] && command=pi
     printf '#!/bin/sh\\n' >"$HOME/.local/bin/$command"
     chmod +x "$HOME/.local/bin/$command"
 fi
@@ -87,12 +86,10 @@ class NpmGlobalsTest(StepCase):
             ("install_pyright", "pyright"),
             ("install_bash_ls", "bash-language-server"),
             ("install_ccusage", "ccusage"),
-            ("install_pi", node.PI_PACKAGE),
         ):
             with self.subTest(step):
                 self.assertTrue(self.run_step(STEPS[step]))
-                label = "pi" if package == node.PI_PACKAGE else package
-                self.assertIn(f"[install] Installing {label}\n", self.said())
+                self.assertIn(f"[install] Installing {package}\n", self.said())
                 self.assertEqual(
                     self.called()[-2:],
                     [f"npm config set prefix {self.home}/.local", f"npm install -g {package}"],
@@ -121,3 +118,67 @@ class NpmGlobalsTest(StepCase):
         self.assertFalse(self.run_step(STEPS["install_bash_ls"]))
         self.assertIn("[install] Installing bash-language-server\n", self.said())
         self.assertEqual(self.said().count(": Missing required command: npm"), 2)
+
+
+# Pi's script, which links pi into the first directory on PATH, and says
+# whether it found a terminal to prompt on.
+PI_SCRIPT = """#!/bin/sh
+tty=no
+if ( : <>/dev/tty ) 2>/dev/null; then tty=yes; fi
+echo "script tty=$tty" >>"$FAKE_CALLS"
+printf '#!/bin/sh\\n' >"${PATH%%:*}/pi"
+chmod +x "${PATH%%:*}/pi"
+"""
+
+
+class PiTest(StepCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.recording("npm")
+        self.serve(node.PI_URL, PI_SCRIPT)
+        self.local_bin = self.home / ".local" / "bin"
+
+    def test_install(self) -> None:
+        self.assertTrue(self.run_step(STEPS["install_pi"]))
+        self.assertEqual(self.said(), "[install] Installing pi\n")
+        self.assertEqual(self.called(), ["script tty=no"])
+        self.assertTrue((self.local_bin / "pi").exists())
+
+    def test_present(self) -> None:
+        self.recording("pi")
+        self.assertTrue(self.run_step(STEPS["install_pi"]))
+        self.assertEqual(self.said(), "[install] pi already installed; skipping\n")
+        self.assertEqual(self.called(), [])
+
+    def test_a_managed_install_updates_itself(self) -> None:
+        self.recording("pi")
+        marker = self.home / node.PI_MARKER
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}")
+        self.assertTrue(self.run_step(STEPS["install_pi"], upgrade=True))
+        self.assertEqual(self.called(), ["pi update", "pi --version"])
+        self.assertEqual(self.requests(), [])
+
+    def test_upgrade_replaces_an_npm_install(self) -> None:
+        (self.home / ".local/lib/node_modules" / node.PI_PACKAGE).mkdir(parents=True)
+        self.env["PATH"] = f"{self.local_bin}:{self.env['PATH']}"
+        self.fake("pi", "#!/bin/sh\nexit 1\n", self.local_bin)
+        self.fake("npm", '#!/bin/sh\necho "npm $*" >>"$FAKE_CALLS"\nrm "$HOME/.local/bin/pi"\n')
+        self.assertTrue(self.run_step(STEPS["install_pi"], upgrade=True))
+        self.assertEqual(
+            self.said(),
+            "[install] Upgrading pi\n"
+            "[install] Replacing the npm install of pi with a managed one\n",
+        )
+        self.assertEqual(
+            self.called(),
+            [
+                f"npm uninstall -g --prefix {self.home}/.local {node.PI_PACKAGE}",
+                "script tty=no",
+            ],
+        )
+
+    def test_a_script_that_installs_nothing_fails_the_step(self) -> None:
+        self.serve(node.PI_URL, "#!/bin/sh\n")
+        self.assertFalse(self.run_step(STEPS["install_pi"]))
+        self.assertIn("does not run after installing", self.said())

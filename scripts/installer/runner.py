@@ -170,12 +170,14 @@ class StepContext:
         *,
         env: dict[str, str] | None = None,
         cwd: Path | None = None,
+        new_session: bool = False,
     ) -> int:
         """Run a command with the step's output handling and return its status.
 
         stdin is /dev/null unless the step is interactive, so a program testing
         whether it is interactive decides it is not, and prints rather than
-        prompting or drawing a TUI that nobody can see.
+        prompting or drawing a TUI that nobody can see. A program that opens
+        /dev/tty instead needs `new_session`, which leaves it no terminal.
         """
         try:
             proc = subprocess.Popen(
@@ -185,13 +187,14 @@ class StepContext:
                 stderr=self._output,
                 env=self.env if env is None else env,
                 cwd=cwd,
+                start_new_session=new_session,
             )
         except OSError as error:
             return self._not_started(argv, error, cwd)
         try:
             return proc.wait()
         except BaseException:
-            _stop(proc)
+            _stop(proc, group=new_session)
             raise
 
     def run(
@@ -200,6 +203,7 @@ class StepContext:
         *,
         env: dict[str, str] | None = None,
         cwd: Path | None = None,
+        new_session: bool = False,
     ) -> None:
         """`call`, failing the step on a non-zero exit.
 
@@ -210,7 +214,7 @@ class StepContext:
         # a command that could not be run.
         if cwd is not None and not cwd.is_dir():
             raise StepFailed(f"Cannot run `{describe_command(argv)}`: no directory {cwd}")
-        status = self.call(argv, env=env, cwd=cwd)
+        status = self.call(argv, env=env, cwd=cwd, new_session=new_session)
         if status != 0:
             raise command_failed(argv, status)
 
@@ -312,22 +316,30 @@ class StepContext:
             self._output.write(line)
 
 
-def _stop(proc: subprocess.Popen[bytes]) -> None:
+def _stop(proc: subprocess.Popen[bytes], *, group: bool = False) -> None:
     """End a child the run is abandoning, on Ctrl-C or SIGTERM.
 
     Ctrl-C reaches the child on its own, the terminal sending it to the whole
-    foreground group, so the short wait is usually all this does.
+    foreground group, so the short wait is usually all this does. It does not
+    reach a child in a session of its own, whose whole `group` is signalled
+    here, since the child's own children would otherwise run on.
     """
     try:
         proc.wait(timeout=0.25)
         return
     except subprocess.TimeoutExpired:
         pass
-    proc.terminate()
+    if group:
+        os.killpg(proc.pid, signal.SIGTERM)
+    else:
+        proc.terminate()
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        if group:
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
         proc.wait()
 
 

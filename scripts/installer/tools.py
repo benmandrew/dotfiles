@@ -86,6 +86,7 @@ def run_downloaded(
     interpreter: Sequence[str],
     *args: str,
     env: dict[str, str] | None = None,
+    new_session: bool = False,
 ) -> None:
     """Fetch a vendor's install script and run it from disk.
 
@@ -95,7 +96,7 @@ def run_downloaded(
     """
     script = context.tmpdir() / "install.sh"
     fetch.download(context, url, script)
-    context.run([*interpreter, str(script), *args], env=env)
+    context.run([*interpreter, str(script), *args], env=env, new_session=new_session)
 
 
 def load_cargo_env(context: StepContext) -> None:
