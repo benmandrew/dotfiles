@@ -1,0 +1,53 @@
+#!/bin/sh
+# Show OpenRouter credit balance and usage.
+#
+#   openrouter-usage
+#
+# Pi has no usage endpoint, so this asks OpenRouter directly. The key comes
+# from the system keyring, the same place dot_pi/agent/models.json reads it, so
+# nothing secret lives here. The account figures cover every key; the key
+# figures cover the one this machine holds.
+set -eu
+
+os=$(uname -s)
+if [ "${os}" = Darwin ]; then
+    key=$(security find-generic-password -s openrouter -w)
+else
+    key=$(secret-tool lookup service openrouter)
+fi
+
+[ -n "${key}" ] || {
+    echo "openrouter-usage: no openrouter key in the keyring" >&2
+    exit 1
+}
+
+command -v jq >/dev/null 2>&1 || {
+    echo "openrouter-usage: jq not found" >&2
+    exit 1
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+curl -fsS https://openrouter.ai/api/v1/credits -H "Authorization: Bearer ${key}" >"${tmp}/credits" || {
+    echo "openrouter-usage: credits request failed" >&2
+    exit 1
+}
+curl -fsS https://openrouter.ai/api/v1/key -H "Authorization: Bearer ${key}" >"${tmp}/key" || {
+    echo "openrouter-usage: key request failed" >&2
+    exit 1
+}
+
+jq -rn --slurpfile c "${tmp}/credits" --slurpfile k "${tmp}/key" '
+    ($c[0].data) as $cr | ($k[0].data) as $k
+    | "account",
+      ("  credits   $\($cr.total_credits)"),
+      ("  used      $\($cr.total_usage)"),
+      ("  remaining $\($cr.total_credits - $cr.total_usage)"),
+      "key",
+      ("  today     $\($k.usage_daily)"),
+      ("  week      $\($k.usage_weekly)"),
+      ("  month     $\($k.usage_monthly)"),
+      ("  total     $\($k.usage)"),
+      (if $k.limit_remaining != null then "  limit left $\($k.limit_remaining)" else empty end)
+'

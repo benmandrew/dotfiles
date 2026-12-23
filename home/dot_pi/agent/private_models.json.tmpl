@@ -1,18 +1,24 @@
 {{- /*
-  The endpoint comes from machine-local chezmoi data and the key from the
-  system keyring, which Pi reads per request, so neither enters this repo.
-  .chezmoiignore skips the file where the endpoint is blank.
+  The endpoint comes from machine-local chezmoi data and API keys from the
+  system keyring, so neither enters this repo. Pi's built-in OpenRouter provider
+  fetches its model catalog when authenticated. .chezmoiignore skips this file
+  where the NebulaONE endpoint is blank.
   The gateway takes the key in api-key, not as a bearer token. gpt-6-luna
   needs openai-responses: chat completions rejects tools with reasoning.
 */ -}}
 {{- $endpoint := get . "nebulaone_endpoint" | default "" | trimSuffix "/" -}}
 {{- $key := "!secret-tool lookup service nebulaone" -}}
+{{- $openrouterKey := "!secret-tool lookup service openrouter" -}}
 {{- if eq .chezmoi.os "darwin" -}}
 {{-   $key = "!security find-generic-password -s nebulaone -w" -}}
+{{-   $openrouterKey = "!security find-generic-password -s openrouter -w" -}}
 {{- end -}}
 {
   "$schema": "https://pi.dev/schemas/models.schema.json",
   "providers": {
+    "openrouter": {
+      "apiKey": {{ $openrouterKey | toJson }}
+    },
     "nebulaone": {
       "name": "NebulaONE",
       "baseUrl": {{ printf "%s/openai/v1" $endpoint | toJson }},
